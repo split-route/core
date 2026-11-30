@@ -4,6 +4,9 @@ on:
     branches: [main]
   pull_request:
 
+env:
+  TAGS: with_gvisor,with_quic,with_utls,with_wireguard,with_openvpn,with_openconnect
+
 jobs:
   test:
     strategy:
@@ -17,7 +20,9 @@ jobs:
           go-version-file: go.mod
       - run: test -z "$(gofmt -l .)"
       - run: go vet ./...
+      - run: go vet -tags $TAGS ./...
       - run: go test -race ./...
+      - run: go test -race -tags $TAGS ./...
 
   cross:
     strategy:
@@ -33,7 +38,7 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
-      - run: go build ./...
+      - run: go build -tags $TAGS ./...
         env:
           GOOS: ${{ matrix.goos }}
           GOARCH: ${{ matrix.goarch }}

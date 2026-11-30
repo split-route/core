@@ -18,22 +18,22 @@ import (
 // tunnel's endpoint refuses the connection.
 //
 // Everything that names no tunnel (the final route, and lists with no tunnel of
-// their own) goes to one selector, selectorTag, whose members are all the tunnels.
+// their own) goes to one selector, SelectorTag, whose members are all the tunnels.
 // Which member it uses is chosen at run time (Engine.Select), not here: Build's
 // output does not depend on Config.Default, so changing the default tunnel is a
 // switch of the selector, never a restart.
 
-func tunnelTag(id string) string { return "t-" + id }
+func TunnelTag(id string) string { return "t-" + id }
 
 // stlsTag is the ShadowTLS outbound a server goes through. A tunnel ID has no "/", so no other tag can be this one, and the host
 // maps an error naming it back to the server (see the daemon's badTunnelRE).
-func stlsTag(id string) string { return "stls/" + tunnelTag(id) }
+func stlsTag(id string) string { return "stls/" + TunnelTag(id) }
 
-// cachePath is sing-box's cache file, inside the work directory.
-func cachePath(workDir string) string { return filepath.Join(workDir, "cache.db") }
+// CachePath is sing-box's cache file, inside the work directory.
+func CachePath(workDir string) string { return filepath.Join(workDir, "cache.db") }
 
-// selectorTag is the selector outbound that carries all traffic with no tunnel of its own.
-const selectorTag = "selected"
+// SelectorTag is the selector outbound that carries all traffic with no tunnel of its own.
+const SelectorTag = "selected"
 
 // bootstrapTag is the DNS server that finds proxy tunnels' servers by name.
 const bootstrapTag = "dns-bootstrap"
@@ -85,7 +85,7 @@ func Build(c Config) ([]byte, error) {
 		}
 		return srv
 	}
-	dnsServers := []map[string]any{{"type": "local", "tag": "local"}, remoteServer(dnsSelectorTag, selectorTag)}
+	dnsServers := []map[string]any{{"type": "local", "tag": "local"}, remoteServer(dnsSelectorTag, SelectorTag)}
 	if bootstrap != BootstrapSystem {
 		// The server's own name is looked up here: over HTTPS to a public address, direct
 		// (not through a tunnel, which isn't up yet), so a filtered name isn't poisoned.
@@ -103,7 +103,7 @@ func Build(c Config) ([]byte, error) {
 		stls, _ := checkShadowTLS(t.Protocol, o)
 		delete(o, "shadowtls")
 		applyFingerprint(t.Protocol, o, c.TLSFingerprint)
-		o["tag"] = tunnelTag(t.ID)
+		o["tag"] = TunnelTag(t.ID)
 		resolver := "local" // the server's own name must not need a tunnel
 		if !p.endpoint && bootstrap != BootstrapSystem {
 			resolver = bootstrapTag
@@ -112,7 +112,7 @@ func Build(c Config) ([]byte, error) {
 		// detour leaves its own name to the hop (sing-box resolves it locally only when a domain_resolver is set).
 		hop := ""
 		if t.Via != "" {
-			hop = tunnelTag(t.Via)
+			hop = TunnelTag(t.Via)
 		}
 		if stls != nil {
 			// sing-box reads the key without regard to case, so the server's address is read the same way here.
@@ -142,14 +142,14 @@ func Build(c Config) ([]byte, error) {
 		} else {
 			outbounds = append(outbounds, o)
 		}
-		members = append(members, tunnelTag(t.ID))
+		members = append(members, TunnelTag(t.ID))
 		if named[t.ID] {
-			dnsServers = append(dnsServers, remoteServer("dns-"+tunnelTag(t.ID), tunnelTag(t.ID)))
+			dnsServers = append(dnsServers, remoteServer("dns-"+TunnelTag(t.ID), TunnelTag(t.ID)))
 		}
 	}
 	// interrupt_exist_connections: after a switch, connections that were open
 	// through the old tunnel are closed, so nothing keeps using it.
-	outbounds = append(outbounds, map[string]any{"type": "selector", "tag": selectorTag, "outbounds": members, "interrupt_exist_connections": true})
+	outbounds = append(outbounds, map[string]any{"type": "selector", "tag": SelectorTag, "outbounds": members, "interrupt_exist_connections": true})
 
 	tun := c.Inbound.Mode != "proxy"
 	routeRules := []map[string]any{{"action": "sniff"}}
@@ -220,13 +220,13 @@ func Build(c Config) ([]byte, error) {
 				// for local services); everything else resolves through the tunnel.
 				dnsTwin("local")
 			case rules.Tunnel:
-				target := selectorTag
+				target := SelectorTag
 				if l.Tunnel != "" {
-					target = tunnelTag(l.Tunnel)
+					target = TunnelTag(l.Tunnel)
 				}
 				add(map[string]any{"action": "route", "outbound": target})
 				if l.Tunnel != "" { // the selector's resolver is the final one anyway
-					dnsTwin("dns-" + tunnelTag(l.Tunnel))
+					dnsTwin("dns-" + TunnelTag(l.Tunnel))
 				}
 			}
 		}
@@ -240,7 +240,7 @@ func Build(c Config) ([]byte, error) {
 
 	// The final route: what no list matched. Unlike the default tunnel, a change here changes the config,
 	// so the engine restarts.
-	final, dnsFinal := selectorTag, dnsSelectorTag
+	final, dnsFinal := SelectorTag, dnsSelectorTag
 	switch c.Final.Action {
 	case rules.Direct:
 		final, dnsFinal = "direct", "local" // everything else is direct, so it resolves on the physical network too
@@ -248,7 +248,7 @@ func Build(c Config) ([]byte, error) {
 		routeRules = append(routeRules, map[string]any{"action": "reject"}) // matches whatever the rules above did not
 	case rules.Tunnel:
 		if c.Final.Tunnel != "" {
-			final, dnsFinal = tunnelTag(c.Final.Tunnel), "dns-"+tunnelTag(c.Final.Tunnel)
+			final, dnsFinal = TunnelTag(c.Final.Tunnel), "dns-"+TunnelTag(c.Final.Tunnel)
 		}
 	}
 
@@ -295,7 +295,7 @@ func Build(c Config) ([]byte, error) {
 		// engine does), and without a path it opens "cache.db" in the working directory:
 		// "/" for a service under launchd, which is read-only. So the path is always ours.
 		// It would also keep the selector's last choice; Engine.start removes the file first.
-		"experimental": map[string]any{"cache_file": map[string]any{"enabled": true, "path": cachePath(c.WorkDir)}},
+		"experimental": map[string]any{"cache_file": map[string]any{"enabled": true, "path": CachePath(c.WorkDir)}},
 	}
 	if len(endpoints) > 0 {
 		cfg["endpoints"] = endpoints

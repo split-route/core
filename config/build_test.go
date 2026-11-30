@@ -521,20 +521,20 @@ func TestBuildTLSFingerprint(t *testing.T) {
 		}
 		return out
 	}
-	if got := utls(""); got[tunnelTag("tls")] != nil || got[tunnelTag("own")] == nil {
+	if got := utls(""); got[TunnelTag("tls")] != nil || got[TunnelTag("own")] == nil {
 		t.Errorf("with no fingerprint nothing is added and a tunnel's own stays: %v", got)
 	}
 	got := utls("safari")
 	want := map[string]any{"enabled": true, "fingerprint": "safari"}
-	if fmt.Sprint(got[tunnelTag("tls")]) != fmt.Sprint(want) {
-		t.Errorf("a TLS tunnel without one gets it: %v", got[tunnelTag("tls")])
+	if fmt.Sprint(got[TunnelTag("tls")]) != fmt.Sprint(want) {
+		t.Errorf("a TLS tunnel without one gets it: %v", got[TunnelTag("tls")])
 	}
-	if own := got[tunnelTag("own")].(map[string]any); own["fingerprint"] != "firefox" {
+	if own := got[TunnelTag("own")].(map[string]any); own["fingerprint"] != "firefox" {
 		t.Errorf("a tunnel's own fingerprint wins: %v", own)
 	}
 	for _, id := range []string{"tlsoff", "quic"} {
-		if got[tunnelTag(id)] != nil {
-			t.Errorf("%s must not get one: %v", id, got[tunnelTag(id)])
+		if got[TunnelTag(id)] != nil {
+			t.Errorf("%s must not get one: %v", id, got[TunnelTag(id)])
 		}
 	}
 	c.TLSFingerprint = "netscape"

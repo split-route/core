@@ -53,7 +53,7 @@ func TestBuildPutsTheRouteLevelFieldsOfAListInItsRule(t *testing.T) {
 	// "or": a logical rule over one rule per field.
 	r = build(List{Action: rules.Tunnel, Binary: true, Match: &RouteMatch{Protocol: []string{"quic"}, IPVersion: 6, HasSet: true}})
 	subs, _ := r["rules"].([]any)
-	if r["type"] != "logical" || r["mode"] != "or" || len(subs) != 3 || r["outbound"] != selectorTag {
+	if r["type"] != "logical" || r["mode"] != "or" || len(subs) != 3 || r["outbound"] != SelectorTag {
 		t.Errorf("an 'or' rule = %v", r)
 	}
 	// One field and invert: a plain rule with invert, not a logical one.

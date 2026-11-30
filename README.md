@@ -13,6 +13,8 @@ tests, and the plan is in `PLAN.md`.
 | `lists` | List files, hosts files, domain sets, limits | no |
 | `ruleset` | One list as sing-box rule-set files, written in place | no |
 | `config` | `Config` and its validation, `Build` (Config to a sing-box config, pure and deterministic), chain and endpoint checks, `RuleSpec` | no |
+| `srs` | Rules and rule-sets to sing-box's binary format and back | yes |
+| `core` | `Instance`: one sing-box instance, `RouteTest`, session drivers, stats tracker | yes |
 | `status` | What a running instance reports: tunnel states, challenges, events, traffic counters | no |
 | `importers/...` | Share links, `.ovpn` and sing-box JSON to tunnel options, fail-closed | no |
 

@@ -39,7 +39,7 @@ func TestRemoteDNSServerFollowsTheConfiguredTypeAndAddress(t *testing.T) {
 	} {
 		named := []List{{ID: "w", Name: "W", Action: rules.Tunnel, Tunnel: "a", Match: &RouteMatch{IPVersion: 4}}}
 		servers := builtDNSServers(t, Config{DNS: DNS{Type: c.typ, Remote: "9.9.9.9"}, Lists: named})
-		for tag, detour := range map[string]string{dnsSelectorTag: selectorTag, "dns-t-a": "t-a"} {
+		for tag, detour := range map[string]string{dnsSelectorTag: SelectorTag, "dns-t-a": "t-a"} {
 			s := servers[tag]
 			if s == nil || s["type"] != c.want || s["server"] != "9.9.9.9" || s["detour"] != detour {
 				t.Errorf("type %q, %s = %v", c.typ, tag, s)

@@ -131,7 +131,7 @@ func TestBuildWritesTheDetoursOfChainsAndShadowTLS(t *testing.T) {
 		t.Errorf("ShadowTLS and a hop: %v / %v", c, cs)
 	}
 	// Only servers are selector members, never the ShadowTLS outbounds.
-	members, _ := out[selectorTag]["outbounds"].([]any)
+	members, _ := out[SelectorTag]["outbounds"].([]any)
 	for _, m := range members {
 		if strings.HasPrefix(m.(string), "stls/") {
 			t.Errorf("the selector holds %v", m)

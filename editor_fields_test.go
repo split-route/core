@@ -1,10 +1,11 @@
 //go:build with_openvpn
 
-package config
+package core
 
 import (
 	"testing"
 
+	"github.com/split-route/core/config"
 	"github.com/split-route/core/importers/links"
 )
 
@@ -41,7 +42,7 @@ func TestEditorFieldsStart(t *testing.T) {
 			if err != nil || len(r.Nodes) != 1 {
 				t.Fatalf("parse: %v %+v", err, r)
 			}
-			if err := CheckTunnel(r.Nodes[0].Protocol, mustJSON(t, r.Nodes[0].Options)); err != nil {
+			if err := config.CheckTunnel(r.Nodes[0].Protocol, mustJSON(t, r.Nodes[0].Options)); err != nil {
 				t.Fatalf("check: %v", err)
 			}
 			startsNode(t, r.Nodes[0])

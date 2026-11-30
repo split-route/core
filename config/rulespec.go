@@ -252,3 +252,21 @@ func (s RuleSpec) applicationPatterns() []string {
 	}
 	return out
 }
+
+// Normalized is the spec with its values the way the engine compares them: domains lower-cased and without a leading
+// "*." or ".", the other lists trimmed, and the applications folded into ProcessPathRegex as patterns (the application and
+// everything under it). It does not validate; call Validate first.
+func (s RuleSpec) Normalized() RuleSpec {
+	n := s
+	n.Domain = lowered(s.Domain)
+	n.DomainSuffix = lowered(s.DomainSuffix)
+	n.DomainKeyword = lowered(s.DomainKeyword)
+	n.DomainRegex = trimmed(s.DomainRegex)
+	n.IPCIDR = trimmed(s.IPCIDR)
+	n.PortRange = trimmed(s.PortRange)
+	n.ProcessName = trimmed(s.ProcessName)
+	n.ProcessPath = trimmed(s.ProcessPath)
+	n.ProcessPathRegex = append(trimmed(s.ProcessPathRegex), s.applicationPatterns()...)
+	n.Applications = nil
+	return n
+}

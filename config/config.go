@@ -535,3 +535,6 @@ func deniedKey(v any) string {
 	}
 	return ""
 }
+
+// HasEndpoint is whether the protocol is a sing-box endpoint (WireGuard, OpenVPN, OpenConnect) and not an outbound.
+func HasEndpoint(name string) bool { return protocols[name].endpoint }
