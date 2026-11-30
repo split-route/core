@@ -1,0 +1,18 @@
+# Split Route core
+
+The engine library behind the Split Route apps. It stores nothing and has no UI: apps own storage, schedules,
+secrets and platform glue. It runs inside privileged processes, so correctness and safety beat features.
+
+Status: rewrite in progress. The engine the macOS app uses today is
+[`split-route/legacy-core`](https://github.com/split-route/legacy-core). Code moves here package by package, with its
+tests, and the plan is in `PLAN.md`.
+
+| Package | Role | Imports sing-box |
+|---|---|---|
+| `rules` | Entry types and syntax, parsing, validation, actions | no |
+| `lists` | List files, hosts files, domain sets, limits | no |
+| `ruleset` | One list as sing-box rule-set files, written in place | no |
+| `importers/...` | Share links, `.ovpn` and sing-box JSON to tunnel options, fail-closed | no |
+
+Licensed GPL-3.0-or-later (see `LICENSE`). sing-box and its libraries carry the same license, with its own
+additional terms: read them before shipping.
