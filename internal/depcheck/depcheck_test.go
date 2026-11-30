@@ -9,7 +9,7 @@ import (
 
 // cheap are the packages that must stay free of sing-box: they are linked into
 // the app process, which must stay small and unprivileged.
-var cheap = []string{"./rules", "./lists", "./ruleset", "./importers/..."}
+var cheap = []string{"./rules", "./lists", "./ruleset", "./importers/...", "./config", "./status"}
 
 func TestCheapPackagesDoNotImportSingBox(t *testing.T) {
 	args := append([]string{"list", "-deps"}, cheap...)

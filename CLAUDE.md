@@ -6,7 +6,7 @@ never rewritten from scratch (the tests carry the security rules).
 
 ## Rules
 
-- `rules`, `lists`, `ruleset`, `importers/...` (and later `config`) must not import sing-box. `internal/depcheck`
+- `rules`, `lists`, `ruleset`, `importers/...`, `config` and `status` must not import sing-box. `internal/depcheck`
   enforces it.
 - Root `core` must never import `supervisor`.
 - Importers and parsers are fail-closed and take untrusted input: every bug fix gets a table test, parsers get a

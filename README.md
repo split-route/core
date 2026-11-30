@@ -12,6 +12,8 @@ tests, and the plan is in `PLAN.md`.
 | `rules` | Entry types and syntax, parsing, validation, actions | no |
 | `lists` | List files, hosts files, domain sets, limits | no |
 | `ruleset` | One list as sing-box rule-set files, written in place | no |
+| `config` | `Config` and its validation, `Build` (Config to a sing-box config, pure and deterministic), chain and endpoint checks, `RuleSpec` | no |
+| `status` | What a running instance reports: tunnel states, challenges, events, traffic counters | no |
 | `importers/...` | Share links, `.ovpn` and sing-box JSON to tunnel options, fail-closed | no |
 
 Licensed GPL-3.0-or-later (see `LICENSE`). sing-box and its libraries carry the same license, with its own
