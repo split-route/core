@@ -27,13 +27,15 @@ func (p *pfCalls) run(args []string, _ string) (string, error) {
 
 func newTest(t *testing.T) (*PF, *pfCalls) {
 	t.Helper()
-	k := NewPF(t.TempDir())
+	k := NewPF(t.TempDir(), testAnchor)
 	p := &pfCalls{}
 	k.run = p.run
 	return k, p
 }
 
-const loadRules = "-E|-a " + anchor + " -f -"
+const testAnchor = "com.apple/250.test"
+
+const loadRules = "-E|-a " + testAnchor + " -f -"
 
 func TestRules(t *testing.T) {
 	for _, lan := range []bool{false, true} {
@@ -74,7 +76,7 @@ func TestArmThenDisarm(t *testing.T) {
 	if err := k.Set(false, false); err != nil {
 		t.Fatal(err)
 	}
-	if got := strings.Join(p.calls, "|"); got != "-a "+anchor+" -F all|-X 4242" {
+	if got := strings.Join(p.calls, "|"); got != "-a "+testAnchor+" -F all|-X 4242" {
 		t.Fatalf("disarm calls = %s", got)
 	}
 	if _, err := os.Stat(k.marker); !os.IsNotExist(err) {

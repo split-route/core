@@ -9,18 +9,18 @@ import (
 	"strconv"
 )
 
-// SockPath is the socket's path on goos.
-func SockPath(goos string) string {
+// SockPath is the socket's path of the service called name on goos.
+func SockPath(goos, name string) string {
 	if goos == "darwin" {
-		return "/var/run/splitroute.sock"
+		return "/var/run/" + name + ".sock"
 	}
-	return "/run/splitroute.sock"
+	return "/run/" + name + ".sock"
 }
 
 // Listen opens the control socket. On macOS members of the admin group may
 // connect (they can sudo anyway); elsewhere only root.
-func Listen(goos string) (net.Listener, error) {
-	p := SockPath(goos)
+func Listen(goos, name string) (net.Listener, error) {
+	p := SockPath(goos, name)
 	_ = os.Remove(p) // stale socket from a crash; watch holds the lock, so no other daemon owns it
 	ln, err := net.Listen("unix", p)
 	if err != nil {

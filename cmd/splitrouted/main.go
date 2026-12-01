@@ -20,18 +20,26 @@ import (
 
 	"github.com/split-route/core/platform/ipc"
 	"github.com/split-route/core/platform/killswitch"
+	"github.com/split-route/core/platform/service"
 	"github.com/split-route/core/supervisor/api"
 )
 
 // version is set at build time (-X main.version=...).
 var version = "dev"
 
-const defaultState = "/var/db/splitroute"
+// name is this service's identity on the machine: its socket, state directory and pf anchor. It differs from the Swift app's
+// service ("splitroute") on purpose, so both can be installed while the new app is built; the release that replaces the old
+// service changes it back, once.
+const name = "splitroute-next"
 
-const usage = `splitrouted is the Split Route service. The app starts it (launchd or systemd: "splitrouted watch").
+const defaultState = "/var/db/" + name
+
+const usage = `splitrouted is the Split Route service ("splitroute-next": side by side with the old one). The app starts it (launchd or systemd: "splitrouted watch").
 
 usage:
   splitrouted watch           run the service (root)
+  splitrouted install         install this binary as the system service and start it (root)
+  splitrouted uninstall       stop and remove the system service, and its kill switch rules (root)
   splitrouted killswitch off  remove the kill switch's firewall rules (root)
   splitrouted version
 `
@@ -68,12 +76,19 @@ func main() {
 		if err := serve(defaultState); err != nil {
 			log.Fatalf("splitrouted: %v", err)
 		}
+	case "install", "uninstall":
+		if os.Geteuid() != 0 {
+			log.Fatalf("splitrouted: %s needs root", os.Args[1])
+		}
+		if err := manage(os.Args[1]); err != nil {
+			log.Fatalf("splitrouted: %v", err)
+		}
 	case "killswitch":
 		if len(os.Args) != 3 || os.Args[2] != "off" || os.Geteuid() != 0 {
 			fmt.Fprint(os.Stderr, usage)
 			os.Exit(2)
 		}
-		if err := killswitch.Off(defaultState); err != nil {
+		if err := killswitch.Off(defaultState, killswitch.Anchor(name)); err != nil {
 			log.Fatalf("splitrouted: %v", err)
 		}
 		fmt.Println("kill switch rules removed; turn it off in the app too, or the next change puts them back")
@@ -93,7 +108,7 @@ func serve(stateDir string) error {
 	if err != nil {
 		return err
 	}
-	ln, err := ipc.Listen(runtime.GOOS)
+	ln, err := ipc.Listen(runtime.GOOS, name)
 	if err != nil {
 		return fmt.Errorf("control socket: %w", err) // without it nothing can drive the service
 	}
@@ -104,4 +119,21 @@ func serve(stateDir string) error {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 	return a.run(ctx)
+}
+
+// manage installs or removes the system service.
+func manage(what string) error {
+	if what == "install" {
+		self, err := os.Executable()
+		if err != nil {
+			return err
+		}
+		return service.Install(service.Spec{Name: name, Binary: self})
+	}
+	// The firewall rules outlive the service by design: removing the service without removing them would leave the network
+	// blocked with nobody to lift it.
+	if err := killswitch.Off(defaultState, killswitch.Anchor(name)); err != nil {
+		log.Printf("kill switch rules: %v", err)
+	}
+	return service.Uninstall(name)
 }
