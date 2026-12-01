@@ -32,6 +32,13 @@ never rewritten from scratch (the tests carry the security rules).
   fixture copied from real output, and new parsers get a fuzz test.
 - American English in code, comments, commit messages and log strings.
 
+## Known upstream race
+
+sing-box v1.14.4 `LocalRuleSet.Match` and `mergeableRule` read `s.rules` without the lock that `reloadRules` writes under, so a
+rewritten rule-set file races with matching. Fixed on sing-box main (atomic content), not in a stable release. CI runs
+`TestInstanceReloadsRuleSetsInPlace` without `-race` for this reason. Do not hide it elsewhere; drop the exception when we move to a
+release that has the fix.
+
 ## Verify
 
 ```sh
