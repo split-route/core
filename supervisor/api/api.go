@@ -1,0 +1,44 @@
+// Package api is the control API of the supervisor: the app's way to the network layer. The service keeps no settings.
+// The app owns them and sends the desired state (Apply); the service runs it. The wire format is gRPC
+// (proto/splitroute/v1/supervisor.proto, generated into pb); this package keeps the domain types, which the rest of the
+// core uses and which validate everything that arrives, and adapts between the two (convert.go, server.go).
+//
+// Package api imports no sing-box: the app links it.
+package api
+
+import (
+	"github.com/split-route/core/config"
+)
+
+// Backend is what the socket needs from the daemon.
+type Backend interface {
+	Status() Status
+	Apply(Snapshot) error
+	Answer(id string, c Credentials) error
+	Logs() []string
+	Restart() error
+	// Test measures each tunnel (by ID): one request through it, or a TCP connect or ping to its server. The options are
+	// validated before the call (https only for a request's address).
+	Test(ids []string, o TestOptions) map[string]TestResult
+	CheckProfile(text string) (TunnelCheck, error)
+	ParseLinks(text string) (Nodes, error)
+	ParseEntries(text, format string, wantLines bool) (Entries, error)
+	CheckRuleSet(data []byte) (RuleSetInfo, error)
+	CheckRules(spec config.RuleSpec) error
+	CanonEntries(lines []string) []Canon
+	LegacyExport() (LegacyState, error)
+	// RouteTest says where a connection to a name or address would go, by the rules the engine has now.
+	RouteTest(query string) (RouteResult, error)
+	// ExitIP asks a fixed address through the selected server for the address the internet sees. The address is the
+	// service's own, never the socket's.
+	ExitIP() (ExitIP, error)
+	// ServerCountries says which country each tunnel's server is in (by the address its name resolves to, against the
+	// embedded database). An ID is absent when the server's name couldn't be looked up, "XC" when it is behind
+	// Cloudflare (no country), and "" when it resolved to something that says nothing (a private address, an unknown one). Never more than MaxLocateIDs ids.
+	ServerCountries(ids []string) map[string]string
+	// Traffic is the log of what the engine carried, in 5-minute buckets from `sinceBucket` on; false while recording is off (the
+	// snapshot's stats flag). The log is in memory only and starts empty with the service.
+	Traffic(sinceBucket int64) (Traffic, bool)
+	// Speeds are the per-second rates the service saw after `sinceMS`, oldest first (the last two minutes at most).
+	Speeds(sinceMS int64) []SpeedSample
+}

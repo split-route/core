@@ -1,0 +1,126 @@
+package api
+
+import (
+	"fmt"
+	"time"
+
+	"google.golang.org/protobuf/types/known/timestamppb"
+
+	"github.com/split-route/core/config"
+	"github.com/split-route/core/rules"
+	pb "github.com/split-route/core/supervisor/api/pb/splitroute/v1"
+)
+
+// Requests come in as proto and become the domain types, which Validate; responses go out the other way. Nothing here
+// decides anything: a value that is wrong is refused by Validate, never fixed up.
+
+func ts(t time.Time) *timestamppb.Timestamp {
+	if t.IsZero() {
+		return nil
+	}
+	return timestamppb.New(t)
+}
+
+func snapshotFromPB(p *pb.Snapshot) (Snapshot, error) {
+	s := Snapshot{
+		VPN: p.GetVpn(), ListsOn: p.GetListsOn(), Selected: p.GetSelected(),
+		Final:     FinalSpec{Action: rules.Action(p.GetFinal().GetAction()), Tunnel: p.GetFinal().GetTunnel()},
+		BlockQUIC: p.GetBlockQuic(), BlockSTUN: p.GetBlockStun(), Stats: p.GetStats(), BlockIPv6: p.GetBlockIpv6(),
+		TLSFingerprint: p.GetTlsFingerprint(), Retry: p.GetRetry(), LoadAll: p.GetLoadAll(), Bootstrap: p.GetBootstrap(),
+		KillSwitch: p.GetKillSwitch(), KillSwitchLAN: p.GetKillSwitchLan(),
+		Tunnels: make([]TunnelSpec, 0, len(p.GetTunnels())), Lists: make([]ListSpec, 0, len(p.GetLists())),
+	}
+	if d := p.GetDns(); d != nil {
+		s.DNS = &DNSSpec{Type: d.GetType(), Server: d.GetServer()}
+	}
+	if t := p.GetTun(); t != nil {
+		s.Tun = &TunSpec{Stack: t.GetStack(), MTU: int(t.GetMtu())}
+	}
+	for _, t := range p.GetTunnels() {
+		s.Tunnels = append(s.Tunnels, TunnelSpec{
+			ID: t.GetId(), Name: t.GetName(), Protocol: t.GetProtocol(), Profile: t.GetProfile(), Options: t.GetOptions(),
+			NeedsAuth: t.GetNeedsAuth(), Username: t.GetUsername(), Password: t.GetPassword(), Via: t.GetVia(), KeyPassword: t.GetKeyPassword(),
+		})
+	}
+	for _, l := range p.GetLists() {
+		ls := ListSpec{
+			Name: l.GetName(), Action: rules.Action(l.GetAction()), Tunnel: l.GetTunnel(), Format: l.GetFormat(),
+			Entries: l.GetEntries(), Text: l.GetText(), Data: l.GetData(),
+		}
+		if r := l.GetRules(); r != nil {
+			rs, err := ruleSpecFromPB(r)
+			if err != nil {
+				return Snapshot{}, fmt.Errorf("list %q: %w", l.GetName(), err)
+			}
+			ls.Rules = &rs
+		}
+		s.Lists = append(s.Lists, ls)
+	}
+	return s, nil
+}
+
+func ruleSpecFromPB(r *pb.RuleSpec) (config.RuleSpec, error) {
+	ports := make([]uint16, 0, len(r.GetPort()))
+	for _, p := range r.GetPort() {
+		if p > 65535 { // never let a value wrap into a valid port
+			return config.RuleSpec{}, fmt.Errorf("port %d is out of range", p)
+		}
+		ports = append(ports, uint16(p))
+	}
+	return config.RuleSpec{
+		Mode: r.GetMode(), Invert: r.GetInvert(),
+		Domain: r.GetDomain(), DomainSuffix: r.GetDomainSuffix(), DomainKeyword: r.GetDomainKeyword(), DomainRegex: r.GetDomainRegex(),
+		IPCIDR: r.GetIpCidr(), Port: ports, PortRange: r.GetPortRange(),
+		ProcessName: r.GetProcessName(), ProcessPath: r.GetProcessPath(), ProcessPathRegex: r.GetProcessPathRegex(),
+		Applications: r.GetApplications(), Network: r.GetNetwork(),
+		Protocol: r.GetProtocol(), Client: r.GetClient(), IPVersion: int(r.GetIpVersion()),
+	}, nil
+}
+
+func statusToPB(s Status) *pb.StatusResponse {
+	r := &pb.StatusResponse{
+		Version: s.Version, ApiRev: int32(s.APIRev), BootId: s.BootID, Running: s.Running, Connected: int32(s.Connected),
+		Tunnels: make(map[string]*pb.TunnelStatus, len(s.Tunnels)), AppliedAt: ts(s.AppliedAt), ConnectedSinceMs: s.ConnectedSince,
+		Warnings: s.Warnings, Error: s.Error, Unavailable: s.Unavailable,
+		KillSwitch: &pb.KillSwitchStatus{Armed: s.KillSwitch.Armed, Error: s.KillSwitch.Error},
+	}
+	for id, t := range s.Tunnels {
+		r.Tunnels[id] = &pb.TunnelStatus{State: string(t.State), Error: t.Error, Need: t.Need, LocalIp: t.LocalIP, RemoteIp: t.RemoteIP, Since: ts(t.Since)}
+	}
+	for _, l := range s.Lists {
+		r.Lists = append(r.Lists, &pb.ListCount{Name: l.Name, Action: string(l.Action), Entries: int32(l.Entries)})
+	}
+	return r
+}
+
+func trafficToPB(t Traffic) *pb.TrafficResponse {
+	r := &pb.TrafficResponse{Recording: true}
+	for _, b := range t.Buckets {
+		r.Buckets = append(r.Buckets, &pb.TrafficBucket{
+			Bucket: b.Bucket, DirectDown: b.DirectDown, DirectUp: b.DirectUp, ProxyDown: b.ProxyDown, ProxyUp: b.ProxyUp,
+			PeakDown: b.PeakDown, PeakUp: b.PeakUp,
+		})
+	}
+	for _, s := range t.Speeds {
+		r.Speeds = append(r.Speeds, &pb.SpeedSample{TMs: s.T, Down: s.Down, Up: s.Up})
+	}
+	if s := t.Session; s != nil {
+		r.Session = &pb.TrafficSession{SinceMs: s.Since, Down: s.Down, Up: s.Up, PeakDown: s.PeakDown, PeakUp: s.PeakUp}
+	}
+	return r
+}
+
+func legacyToPB(l LegacyState) *pb.LegacyState {
+	r := &pb.LegacyState{Tunnels: map[string]*pb.LegacyTunnel{}, Subscriptions: map[string]*pb.LegacySub{}}
+	for k, t := range l.Tunnels {
+		r.Tunnels[k] = &pb.LegacyTunnel{Profile: t.Profile, Options: t.Options}
+	}
+	for k, s := range l.Subscriptions {
+		x := &pb.LegacySub{Url: s.URL}
+		if u := s.Usage; u != nil {
+			x.Usage = &pb.Usage{Upload: u.Upload, Download: u.Download, Total: u.Total, Expire: u.Expire}
+		}
+		r.Subscriptions[k] = x
+	}
+	return r
+}

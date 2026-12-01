@@ -1,0 +1,540 @@
+// Package core is the engine of the Split Route apps: it runs sing-box
+// in-process and routes traffic through tunnels by lists. It stores nothing
+// and has no UI; apps own their storage and hand the engine a Config.
+//
+// The engine's behavior is in three layers: Config (this file) is what an app
+// provides and is validated before anything starts; Build turns it into a
+// sing-box config; Engine runs it and reports state.
+//
+// Build tags: sing-box registers its protocols by build tag. An app must build
+// with RequiredTags (more tags add more protocols); Start explains a missing one.
+package config
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net"
+	"net/netip"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"unicode"
+
+	"github.com/split-route/core/rules"
+)
+
+// RequiredTags are the sing-box build tags an app must pass to `go build` (or
+// gomobile) for the protocols the engine supports.
+const RequiredTags = "with_gvisor,with_quic,with_utls,with_wireguard,with_openvpn,with_openconnect"
+
+// TLSFingerprints are the browser handshakes Config.TLSFingerprint accepts (sing-box's uTLS names).
+var TLSFingerprints = []string{"chrome", "firefox", "safari", "edge", "ios", "android", "random"}
+
+// ValidTLSFingerprint reports whether f is empty (each tunnel's own) or one of TLSFingerprints.
+func ValidTLSFingerprint(f string) bool { return f == "" || slices.Contains(TLSFingerprints, f) }
+
+// BootstrapSystem is DNS.Bootstrap for the system resolver.
+const BootstrapSystem = "system"
+
+// Config is everything the engine needs to run. Apps build it from their own
+// storage; the engine never writes to it.
+type Config struct {
+	Tunnels []Tunnel `json:"tunnels"`
+	Lists   []List   `json:"lists"`
+	// Default is the tunnel's ID that carries unmatched traffic and lists that
+	// name no tunnel. Empty: the first tunnel.
+	Default string `json:"default,omitempty"`
+	// Final is where traffic that no list matches goes. The zero value is the
+	// default tunnel.
+	Final Final `json:"final,omitempty"`
+	// BlockQUIC refuses QUIC (UDP to port 443) that no list matched, so a browser retries over TCP, where a name
+	// can be read from the TLS handshake. A QUIC handshake the engine can't read hides the name, and a list
+	// that matches by name then lets it through.
+	BlockQUIC bool `json:"block_quic,omitempty"`
+	// BlockSTUN refuses STUN, the probe WebRTC uses to learn a public IP address: with split routing a browser's
+	// probe can go direct and show the real address while the page's traffic goes through a tunnel.
+	BlockSTUN bool `json:"block_stun,omitempty"`
+	// BlockIPv6 refuses IPv6 (the tun carries IPv4 only, so on a network with IPv6 a browser can reach a site around the
+	// tunnel and show the real address): the tun gets an IPv6 address so the system sends IPv6 into it, where it is
+	// rejected, and apps' AAAA lookups are answered empty so they use IPv4 at once. The engine's own lookups of servers'
+	// names are not touched. Tun mode only.
+	BlockIPv6 bool `json:"block_ipv6,omitempty"`
+	// Stats makes the engine count the bytes it carries, direct and through a server, and the fastest second (Engine.Stats).
+	// It attaches a tracker as the engine starts, so turning it on while the engine runs restarts it; off, nothing is attached.
+	// Nothing about where the traffic went is kept.
+	Stats bool `json:"stats,omitempty"`
+	// TLSFingerprint makes the TLS handshake of vless, vmess and trojan tunnels look like this browser's (one of
+	// TLSFingerprints). A tunnel whose options already choose a fingerprint keeps it. Empty: each tunnel's own.
+	TLSFingerprint string  `json:"tls_fingerprint,omitempty"`
+	DNS            DNS     `json:"dns,omitempty"`
+	Inbound        Inbound `json:"inbound,omitempty"`
+	// WorkDir is a directory the engine may write to (rule-set files, cache).
+	// It must be absolute and private to the app.
+	WorkDir string `json:"work_dir"`
+	Log     Log    `json:"log,omitempty"`
+}
+
+// Tunnel is one way out: a protocol and its options. Options are what an
+// importer returned (importers/...), credentials included, by value.
+type Tunnel struct {
+	ID       string          `json:"id"`
+	Name     string          `json:"name"`
+	Protocol string          `json:"protocol"`
+	Options  json.RawMessage `json:"options"`
+	// Via is the ID of another tunnel this one connects to its own server through (a chain; see chain.go). Empty: directly.
+	// The engine writes the sing-box detour from it; options can never carry one.
+	Via string `json:"via,omitempty"`
+}
+
+// Final is the route of everything no list matches: direct, blocked, or through
+// a tunnel (Tunnel empty: the default tunnel, which can be switched without a
+// restart; a named one is fixed in the config).
+type Final struct {
+	// Action is direct, block or tunnel. Empty means tunnel.
+	Action rules.Action `json:"action,omitempty"`
+	// Tunnel is the tunnel's ID for the tunnel action; empty means the default.
+	Tunnel string `json:"tunnel,omitempty"`
+}
+
+// List says where the traffic that matches a list goes. Its entries live in
+// rule-set files (package ruleset): the engine's config does not depend on
+// them, so editing a list never restarts the engine.
+type List struct {
+	ID     string       `json:"id"`
+	Name   string       `json:"name"`
+	Action rules.Action `json:"action"`
+	// Tunnel is the tunnel's ID for the tunnel action; empty means the default.
+	Tunnel string `json:"tunnel,omitempty"`
+	// Binary is whether the list is a sing-box binary rule-set (an imported .srs, or one built from rules) and not entries.
+	Binary bool `json:"binary,omitempty"`
+	// Programs is whether the list names applications or processes. The engine then looks up which program owns each
+	// connection, which costs a little per connection, so it is only on when a list needs it. Changing it restarts the
+	// engine (the one thing about a list's entries that the built config depends on).
+	Programs bool `json:"programs,omitempty"`
+	// Match is what the list's route rule adds to its rule-set (sniffed protocol, client, IP version), nil for most lists. A
+	// list of only these has no rule-set file, so Binary is off and nothing is read for it. Changing it restarts the engine.
+	Match *RouteMatch `json:"match,omitempty"`
+}
+
+// DNS is how names are resolved. Names in direct lists resolve on the physical
+// network; every other name resolves through the tunnel that carries it.
+type DNS struct {
+	// Remote is the resolver reached through a tunnel. Default 1.1.1.1.
+	Remote string `json:"remote,omitempty"`
+	// Bootstrap is how the servers of proxy tunnels (VLESS, Trojan, ...) are
+	// found by name. Some networks answer for a filtered name with a private
+	// address (the ISP's block page), which makes the tunnel time out, so the
+	// default is DNS over HTTPS to a public resolver, outside every tunnel.
+	// It is the IP address of a DoH server (path /dns-query); empty means 1.1.1.1;
+	// "system" uses the system resolver, for a network that blocks DoH. OpenVPN
+	// tunnels always use the system resolver.
+	Bootstrap string `json:"bootstrap,omitempty"`
+	// Type is how Remote is asked: "" or "udp" (the default), "tcp", "tls", "https" (path /dns-query) or "quic". The
+	// encrypted types check the resolver's certificate for its IP address, so it must have one (1.1.1.1, 8.8.8.8 and
+	// 9.9.9.9 do). Changing it restarts the engine.
+	Type string `json:"type,omitempty"`
+}
+
+// DNSTypes are the values of DNS.Type.
+var DNSTypes = []string{"", "udp", "tcp", "tls", "https", "quic"}
+
+// TunStacks are the values of Inbound.Stack: "" is the system stack (the default).
+var TunStacks = []string{"", "system", "gvisor", "mixed"}
+
+// ValidResolverIP reports whether s is an IP address a resolver can be reached at: parsed, with no zone ("fe80::1%en0" names an
+// interface of this machine, which no setting should smuggle in), and not loopback, unspecified, multicast or link-local
+// (the queries go through a tunnel, so such an address would be the server's own, or nothing). Private addresses are fine: a
+// corporate tunnel's resolver is one. Callers that store the address (the apps) also keep only its canonical text, so what
+// is stored is what validates.
+func ValidResolverIP(s string) bool {
+	a, err := netip.ParseAddr(s)
+	if err != nil || a.Zone() != "" || a.Is4In6() {
+		return false
+	}
+	if a.Is4() { // "this network" (0.x.x.x) and the reserved and broadcast range (240.0.0.0 and up) are nobody's resolver either
+		if b := a.As4(); b[0] == 0 || b[0] >= 240 {
+			return false
+		}
+	}
+	return !a.IsLoopback() && !a.IsUnspecified() && !a.IsMulticast() && !a.IsLinkLocalUnicast()
+}
+
+// MaxTunMTU is the largest tun MTU a setting may ask for: a larger one was never tried on a real tun device, and a tun that
+// can't be created stops the engine (with the kill switch on, the network stays blocked).
+const MaxTunMTU = 9000
+
+// Inbound is how traffic enters the engine.
+type Inbound struct {
+	// Mode is "tun" (default: a virtual interface takes the system's traffic;
+	// needs privileges or, on mobile, the platform's VPN service) or "proxy" (a
+	// local SOCKS/HTTP proxy, for testing and for apps that want one).
+	Mode string `json:"mode,omitempty"`
+	// Proxy mode: loopback address and port to listen on, optional credentials.
+	Listen string `json:"listen,omitempty"`
+	Port   int    `json:"port,omitempty"`
+	User   string `json:"user,omitempty"`
+	Pass   string `json:"pass,omitempty"`
+	// Tun mode: the stack that carries packets ("" or "system" is the default; "gvisor" and "mixed" use sing-box's own, which
+	// costs more CPU) and the MTU (0: the engine's default, else 1280 to 9000). Changing either restarts the engine.
+	Stack string `json:"stack,omitempty"`
+	MTU   int    `json:"mtu,omitempty"`
+}
+
+// Log is the engine's log level: trace, debug, info (default), warn, error.
+type Log struct {
+	Level string `json:"level,omitempty"`
+}
+
+var (
+	validID    = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,31}$`)
+	logLevels  = map[string]bool{"": true, "trace": true, "debug": true, "info": true, "warn": true, "error": true}
+	maxName    = 64
+	maxTunnels = 5000
+	maxLists   = 1024
+)
+
+// ValidID reports whether s is usable as a tunnel or list ID: it becomes part
+// of file names and sing-box tags, so it is lowercase letters, digits, "-" and "_".
+func ValidID(s string) bool { return validID.MatchString(s) }
+
+// Validate checks everything an app hands the engine; Build and Start call it.
+func (c Config) Validate() error {
+	if !filepath.IsAbs(c.WorkDir) {
+		return fmt.Errorf("work_dir %q must be an absolute path", c.WorkDir)
+	}
+	if len(c.Tunnels) == 0 {
+		return fmt.Errorf("at least one tunnel is required")
+	}
+	if len(c.Tunnels) > maxTunnels || len(c.Lists) > maxLists {
+		return fmt.Errorf("at most %d tunnels and %d lists", maxTunnels, maxLists)
+	}
+	tunnels := map[string]bool{}
+	for _, t := range c.Tunnels {
+		if err := t.validate(); err != nil {
+			return fmt.Errorf("tunnel %q: %w", t.ID, err)
+		}
+		if tunnels[t.ID] {
+			return fmt.Errorf("tunnel %q listed twice", t.ID)
+		}
+		tunnels[t.ID] = true
+	}
+	if c.Default != "" && !tunnels[c.Default] {
+		return fmt.Errorf("default tunnel %q does not exist", c.Default)
+	}
+	switch f := c.Final; {
+	case f.Action != "" && !f.Action.Valid():
+		return fmt.Errorf("final route: action must be direct, block or tunnel, not %q", f.Action)
+	case f.Tunnel != "" && f.Action != rules.Tunnel:
+		return fmt.Errorf("final route: only the tunnel action can name a tunnel")
+	case f.Tunnel != "" && !tunnels[f.Tunnel]:
+		return fmt.Errorf("final route: tunnel %q does not exist", f.Tunnel)
+	}
+	nodes := make([]ChainNode, len(c.Tunnels))
+	for i, t := range c.Tunnels {
+		nodes[i] = ChainNode{ID: t.ID, Protocol: t.Protocol, Via: t.Via}
+	}
+	if err := CheckChains(nodes); err != nil {
+		return err
+	}
+	lists := map[string]bool{}
+	for _, l := range c.Lists {
+		switch {
+		case !ValidID(l.ID):
+			return fmt.Errorf("list id %q: use lowercase letters, digits, - and _ (1-32 characters)", l.ID)
+		case lists[l.ID]:
+			return fmt.Errorf("list %q listed twice", l.ID)
+		case len(l.Name) > maxName:
+			return fmt.Errorf("list %q: name longer than %d characters", l.ID, maxName)
+		case !l.Action.Valid():
+			return fmt.Errorf("list %q: action must be direct, block or tunnel, not %q", l.ID, l.Action)
+		case l.Tunnel != "" && l.Action != rules.Tunnel:
+			return fmt.Errorf("list %q: only a tunnel list can name a tunnel", l.ID)
+		case l.Tunnel != "" && !tunnels[l.Tunnel]:
+			return fmt.Errorf("list %q: tunnel %q does not exist", l.ID, l.Tunnel)
+		}
+		if err := l.Match.validate(); err != nil {
+			return fmt.Errorf("list %q: %w", l.ID, err)
+		}
+		lists[l.ID] = true
+	}
+	if c.DNS.Remote != "" && !ValidResolverIP(c.DNS.Remote) {
+		return fmt.Errorf("dns remote %q must be an IP address without a zone", c.DNS.Remote)
+	}
+	if !slices.Contains(DNSTypes, c.DNS.Type) {
+		return fmt.Errorf("dns type %q is not one of udp, tcp, tls, https, quic", c.DNS.Type)
+	}
+	if c.DNS.Bootstrap != "" && c.DNS.Bootstrap != BootstrapSystem {
+		if !ValidResolverIP(c.DNS.Bootstrap) {
+			return fmt.Errorf("dns bootstrap %q must be an IP address without a zone, or %q", c.DNS.Bootstrap, BootstrapSystem)
+		}
+	}
+	if !ValidTLSFingerprint(c.TLSFingerprint) {
+		return fmt.Errorf("tls fingerprint %q is not one of %s", c.TLSFingerprint, strings.Join(TLSFingerprints, ", "))
+	}
+	if !logLevels[c.Log.Level] {
+		return fmt.Errorf("log level %q is not one of trace, debug, info, warn, error", c.Log.Level)
+	}
+	return c.Inbound.validate()
+}
+
+func (i Inbound) validate() error {
+	switch i.Mode {
+	case "", "tun":
+		if !slices.Contains(TunStacks, i.Stack) {
+			return fmt.Errorf("tun stack %q is not one of system, gvisor, mixed", i.Stack)
+		}
+		if i.MTU != 0 && (i.MTU < 1280 || i.MTU > MaxTunMTU) {
+			return fmt.Errorf("tun mtu %d must be 0 (the default) or from 1280 to %d", i.MTU, MaxTunMTU)
+		}
+		return nil
+	case "proxy":
+		if i.Stack != "" || i.MTU != 0 {
+			return errors.New("the tun stack and MTU belong to tun mode")
+		}
+		ip := net.ParseIP(i.Listen)
+		if ip == nil || !ip.IsLoopback() {
+			return fmt.Errorf("proxy listen %q must be a loopback address", i.Listen)
+		}
+		if i.Port < 1 || i.Port > 65535 {
+			return fmt.Errorf("proxy port %d is out of range", i.Port)
+		}
+		if (i.User == "") != (i.Pass == "") {
+			return fmt.Errorf("proxy user and pass go together")
+		}
+		return nil
+	}
+	return fmt.Errorf("inbound mode %q is not tun or proxy", i.Mode)
+}
+
+// protocol is what the engine knows about a tunnel protocol: the sing-box type
+// of its options and whether sing-box models it as an endpoint (it has its own
+// tun-like session) or an outbound.
+type protocol struct {
+	typ      string
+	endpoint bool
+	// session is set when the tunnel is a login of its own (OpenVPN, OpenConnect): the engine reports connecting, needs_auth
+	// and connected for it, and a wrong password must never be tried again by itself. A session tunnel is not loaded just
+	// because it exists (see HasSession).
+	session bool
+	// deny are top-level option keys the engine never accepts on top of deniedKeys: they name programs, log in some other
+	// way or weaken TLS.
+	deny map[string]bool
+	// denyStored are top-level keys an app may not store in a tunnel's options (CheckTunnel refuses them): the sign-in comes
+	// from the user when the tunnel starts and the daemon puts it into the engine's options in memory, so the engine itself
+	// accepts them, but a saved tunnel never holds them.
+	denyStored map[string]bool
+}
+
+// HasSession reports whether the protocol is a login session (OpenVPN, OpenConnect) and not a stateless proxy: such a
+// tunnel is loaded only when it is selected or a list names it, Auto Select never picks it, and a wrong password is never
+// retried by itself.
+func HasSession(name string) bool { return protocols[name].session }
+
+var protocols = map[string]protocol{
+	"openvpn": {typ: "openvpn-client", endpoint: true, session: true},
+	// OpenConnect (AnyConnect, GlobalProtect, Fortinet, F5, Pulse, NetScaler): a login session over HTTPS. The sign-in
+	// (username, password, one-time code) comes from the app when the tunnel starts, never from the options; the host
+	// checks that run a program (csd, hip, tncc, fortinet_host_check) and the browser sign-in (oidc) are refused.
+	"openconnect": {typ: "openconnect", endpoint: true, session: true, deny: openConnectDenied, denyStored: openConnectNotStored},
+	// Proxy protocols: sing-box outbounds with no session of their own, so the
+	// engine reports them as ready (usable once it runs), not connected. Their
+	// options come from importers/links.
+	"vless":       {typ: "vless"},
+	"vmess":       {typ: "vmess"},
+	"trojan":      {typ: "trojan"},
+	"shadowsocks": {typ: "shadowsocks"},
+	"hysteria2":   {typ: "hysteria2"},
+	"tuic":        {typ: "tuic"},
+	"anytls":      {typ: "anytls"},
+	"hysteria":    {typ: "hysteria"},
+	"socks":       {typ: "socks"},
+	"http":        {typ: "http"},
+	"ssh":         {typ: "ssh"},
+	"snell":       {typ: "snell"},
+	// WireGuard is an endpoint in sing-box (it has addresses of its own), but a session-less one: the engine reports it
+	// ready, like the outbounds. With `system` off it runs in the engine's userspace stack and creates no device.
+	"wireguard": {typ: "wireguard", endpoint: true},
+}
+
+// CheckTunnel reports why options can't run as the protocol's tunnel, or nil.
+// Importers' output goes through it before an app stores anything.
+func CheckTunnel(protocol string, options []byte) error {
+	t := Tunnel{ID: "check", Name: "check", Protocol: protocol, Options: options}
+	if err := t.validate(); err != nil {
+		return err
+	}
+	var o map[string]any
+	if err := json.Unmarshal(options, &o); err != nil {
+		return err
+	}
+	stored := foldedSet(protocols[protocol].denyStored)
+	for k := range o {
+		if stored[canonicalKey(k)] {
+			return fmt.Errorf("option %q is not stored with a %s tunnel: it is asked for when the tunnel starts", k, protocol)
+		}
+	}
+	return nil
+}
+
+// Protocols lists the protocol names the engine accepts.
+func Protocols() []string {
+	out := make([]string, 0, len(protocols))
+	for n := range protocols {
+		out = append(out, n)
+	}
+	return out
+}
+
+func (t Tunnel) validate() error {
+	if !ValidID(t.ID) {
+		return fmt.Errorf("id: use lowercase letters, digits, - and _ (1-32 characters)")
+	}
+	if t.Name == "" || len(t.Name) > maxName {
+		return fmt.Errorf("name: 1 to %d characters", maxName)
+	}
+	p, ok := protocols[t.Protocol]
+	if !ok {
+		return fmt.Errorf("protocol %q is not supported", t.Protocol)
+	}
+	_, err := t.options(p)
+	return err
+}
+
+// deniedKeys can reach the disk or steer the engine's own traffic out of its
+// routing; they never come from a tunnel's options. Keys ending in _path read
+// files. The engine sets tag, system and domain_resolver itself.
+var deniedKeys = map[string]bool{
+	"detour": true, "bind_interface": true, "inet4_bind_address": true, "inet6_bind_address": true,
+	"routing_mark": true, "protect_path": true, "netns": true, "domain_resolver": true,
+	"network_strategy": true, "network_type": true, "fallback_network_type": true, "fallback_delay": true,
+}
+
+// openConnectDenied are OpenConnect options the engine never takes from a tunnel: cookies, forms answered ahead of time,
+// helpers that run a program, and the keys that weaken TLS.
+var openConnectDenied = map[string]bool{
+	"cookie": true, "form_entries": true,
+	"csd": true, "hip": true, "tncc": true, "fortinet_host_check": true,
+	"allow_insecure_crypto": true,
+}
+
+// openConnectNotStored are the sign-in keys: the daemon adds them to the options in memory when the tunnel starts.
+var openConnectNotStored = map[string]bool{"username": true, "password": true}
+
+// options checks the tunnel's options and returns them as an object. Options
+// come from links and files and run in a privileged process: whatever could
+// read a file or change where the engine's own traffic goes is refused, at any depth.
+func (t Tunnel) options(p protocol) (map[string]any, error) {
+	var o map[string]any
+	if err := json.Unmarshal(t.Options, &o); err != nil || o == nil {
+		return nil, fmt.Errorf("options must be a JSON object")
+	}
+	if o["type"] != p.typ {
+		return nil, fmt.Errorf("options type %v does not match protocol %s (%s)", o["type"], t.Protocol, p.typ)
+	}
+	if bad := deniedKey(o); bad != "" {
+		return nil, fmt.Errorf("option %q is not allowed", bad)
+	}
+	denied := foldedSet(p.deny)
+	for k := range o {
+		// The engine sets tag and system itself (Build); another spelling of them would be read by sing-box after the engine's.
+		if c := canonicalKey(k); (c == canonicalKey("tag") && k != "tag") || (c == canonicalKey("system") && k != "system") {
+			return nil, fmt.Errorf("option %q is not allowed", k)
+		}
+		if denied[canonicalKey(k)] {
+			return nil, fmt.Errorf("option %q is not allowed for %s", k, t.Protocol)
+		}
+	}
+	if t.Protocol == "openconnect" {
+		if err := checkOpenConnect(o); err != nil {
+			return nil, err
+		}
+	}
+	if _, err := checkShadowTLS(t.Protocol, o); err != nil {
+		return nil, err
+	}
+	return o, nil
+}
+
+// harmlessPathKeys end in _path but name no file: tcp_multi_path is Multipath TCP.
+var harmlessPathKeys = map[string]bool{"tcp_multi_path": true}
+
+// canonicalKey is a JSON key as sing-box's decoder compares it: sing-box matches a field's name exactly, then without regard
+// to case (Unicode simple folding, so "ſ" is an "s" and the Kelvin sign a "k"). A check that compared keys exactly would
+// pass "CSD" or "Wrapper_Path" and sing-box would still read them as csd and wrapper_path. Every deny check goes through this.
+func canonicalKey(k string) string {
+	return strings.Map(func(r rune) rune {
+		min := r
+		for f := unicode.SimpleFold(r); f != r; f = unicode.SimpleFold(f) {
+			if f < min {
+				min = f
+			}
+		}
+		return min
+	}, k)
+}
+
+// foldedSet is set with its keys canonical, for lookups by canonicalKey.
+func foldedSet(set map[string]bool) map[string]bool {
+	out := make(map[string]bool, len(set))
+	for k, v := range set {
+		out[canonicalKey(k)] = v
+	}
+	return out
+}
+
+var (
+	pathSuffix             = canonicalKey("_path")
+	deniedKeysFolded       = foldedSet(deniedKeys)
+	harmlessPathKeysFolded = foldedSet(harmlessPathKeys)
+)
+
+// getFold reads a key of a decoded object the way sing-box would: exact name first, then any name that folds to it.
+func getFold(o map[string]any, name string) (any, bool) {
+	if v, ok := o[name]; ok {
+		return v, true
+	}
+	want := canonicalKey(name)
+	for k, v := range o {
+		if canonicalKey(k) == want {
+			return v, true
+		}
+	}
+	return nil, false
+}
+
+func deniedKey(v any) string {
+	switch x := v.(type) {
+	case map[string]any:
+		// Two keys that sing-box reads as one name (it takes the last it decodes, and Go sorts keys by byte, so a folded
+		// spelling like "ſystem" decodes after "system") would let a value that was checked be overridden by one that wasn't.
+		seen := make(map[string]string, len(x))
+		for k := range x {
+			c := canonicalKey(k)
+			if other, dup := seen[c]; dup {
+				return fmt.Sprintf("%s (the same name as %s)", k, other)
+			}
+			seen[c] = k
+		}
+		for k, child := range x {
+			c := canonicalKey(k)
+			if deniedKeysFolded[c] || (strings.HasSuffix(c, pathSuffix) && !harmlessPathKeysFolded[c]) {
+				return k
+			}
+			if bad := deniedKey(child); bad != "" {
+				return bad
+			}
+		}
+	case []any:
+		for _, child := range x {
+			if bad := deniedKey(child); bad != "" {
+				return bad
+			}
+		}
+	}
+	return ""
+}
+
+// HasEndpoint is whether the protocol is a sing-box endpoint (WireGuard, OpenVPN, OpenConnect) and not an outbound.
+func HasEndpoint(name string) bool { return protocols[name].endpoint }

@@ -17,31 +17,37 @@ One Flutter UI on five platforms. Go owns the engine and everything untrusted-in
 
 ## Repos and modules
 
-### 1. `core` (one Go module)
+### 1. `core` (one Go module, including the platform code)
+
+One module, one release flow. The layering is enforced by `internal/depcheck`, not by module boundaries. Modeled on hiddify-core (one module, gRPC as the only app contract), without its habit of putting policy, transport, OS code and profiles in one package.
 
 | Package | Role | Imports sing-box |
 |---|---|---|
 | `rules` | Entry types and syntax, parse, validate, actions | no |
 | `lists` | List file formats, hosts files, domain sets, size limits, integrity check (hash and signature). No networking. | no |
 | `ruleset` | Writes a list as sing-box rule-set files, in place | no |
-| `importers/{links,openvpn,singbox}` | Fail-closed converters to tunnel options | no |
-| `config` | `Config` types, validation, chain checks, denied-key checks, canonical keys | no |
-| `srs` | Binary rule-set compile and decompile, `RuleSpec` | only `common/srs` |
-| `internal/build` | `Config` to sing-box options, pure and deterministic | yes |
-| `core` (root) | Thin facade: `Instance` (Start, Stop, Reload, Select, Status, Events, Stats, Test, Fetch), `RouteTest` | yes |
-| `supervisor` | Reconciler: desired state in, running instance out. Retry rules, failed tunnel stays failed until `retry`, credentials only in memory. Interfaces for kill switch, network binding, tun. | via `core` |
-| `supervisor/api` | Wire types, `Backend` interface, `Snapshot.Validate`, revision constant. Source of the generated Dart types. | no |
-| `supervisor/{probe,dnsboot,geo}` | Interface-bound probes, DoH bootstrap, country DB | no |
+| `importers/{links,openvpn}` | Fail-closed converters to tunnel options | no |
+| `config` | `Config` types, validation, `Build` (pure, deterministic), chain checks, denied-key checks, `RuleSpec` | no |
+| `status` | What a running instance reports | no |
+| `srs` | Binary rule-set compile and decompile | only `common/srs` |
+| `core` (root) | `Instance` (Start, Stop, Reload, Select, Status, Events, Stats, Test, Fetch), `RouteTest`, session drivers, stats tracker | yes |
+| `supervisor` | Reconciler: desired state in, running instance out. Retry rules, failed tunnel stays failed until `retry`, credentials only in memory. Interfaces for kill switch and network binding. | via `core` |
+| `supervisor/api` | The control API: `proto/splitroute/v1/supervisor.proto` (source of truth), generated Go in `pb/`, domain types, `Backend`, `Snapshot.Validate`, the gRPC server adapter. Dart is generated from the same proto. | no |
+| `supervisor/geo` | Country DB (dbip, CC-BY: keep the NOTICE) | no |
+| `platform/ipc` | Local socket plus **peer authentication** as gRPC transport credentials (`SO_PEERCRED` on Linux, `LOCAL_PEERCRED` on macOS). Security-critical. | no |
+| `platform/{killswitch,netbind,service,secrets,mobile,legacy}` | See below | no |
+| `cmd/splitrouted` | The desktop daemon: the only place that wires `supervisor` to `platform` | yes |
+| `ffi` | c-shared entry for `dart:ffi`: stateless calls over the cheap packages | no |
 
 Rules, all CI-enforced:
 - Packages marked "no" never import sing-box.
-- Root `core` never imports `supervisor`.
-- No `core` package opens a DB or knows an OS firewall.
-- `supervisor` holds interfaces only for platform differences (kill switch, network binding). Platform-only code stays out.
+- Root `core` never imports `supervisor` or `platform`.
+- `supervisor` never imports `platform`. It sees the OS through its interfaces (`KillSwitch`, `Network`); `cmd/` wires them.
+- No `core` package opens a DB or knows an OS firewall outside `platform`.
 
-Naming: the type for one sing-box instance is `core.Instance` (was `Engine`). Reason: sing-box stays an implementation detail, and `engine.Engine` would stutter. `supervisor.Config.NewEngine` becomes `NewInstance`. Wire and JSON field names change only with an API revision.
+Naming: the type for one sing-box instance is `core.Instance` (was `Engine`); the root package stays `core`, there is no `instance` package. Reason: sing-box stays an implementation detail, and `engine.Engine` would stutter.
 
-### 2. `platform` (one Go module)
+### 2. `platform/` (inside `core`, split by function)
 
 | Package | Role |
 |---|---|
@@ -49,32 +55,42 @@ Naming: the type for one sing-box instance is `core.Instance` (was `Engine`). Re
 | `netbind` | Implements `supervisor.Network`: interface binding and interface-bound probes per OS |
 | `service` | Install and run as launchd, Windows Service or systemd |
 | `secrets` | Credential storage: 0600 files, DPAPI or Credential Manager (Windows), Keychain (Apple) |
-| `ipc` | Transport and framing (unix socket, named pipe), event stream, **peer authentication** (peer credentials on unix, ACL on pipes). Security-critical: own package, own tests. |
-| `mobile` | gomobile entry for `VpnService` and the packet tunnel. Takes the tun fd and an in-process link. Separate: different shape (OS owns the tun and the kill switch). |
+| `ipc` | Local transport and **peer authentication**. Written: unix sockets on macOS and Linux. Windows: named pipe with an ACL, not written (every connection is refused until then). |
+| `mobile` | gomobile entry for `VpnService` and the packet tunnel. Serves the same gRPC service in-process (no socket: the iOS extension can't serve one to the app). |
 | `legacy` | One-time cleanup and export of the old macOS install. Deleted when no longer needed. |
-| `cmd/splitrouted` | The desktop daemon `main` |
 
-Packages are split by function, with GOOS-suffixed files (idiomatic Go), not one package per OS. Each implements `supervisor` interfaces and nothing else. One module, not one per OS: one release flow. CI cross-compiles every package for all five OSes, which catches a missing fallback. Name `platform` is kept: it is the normal word for per-OS code (and Flutter's "platform channel"). `host` clashes with `host.go` and `Tunnel.Host`; `daemon` and `service` are wrong for mobile and Network Extensions.
+Packages are split by function, with GOOS-suffixed files (idiomatic Go), not one package per OS. Each implements `supervisor` interfaces and nothing else. CI cross-compiles every package for all five OSes, which catches a missing fallback.
+
+### 2b. The control API (gRPC)
+
+- One proto, `splitroute.v1`: services `Supervisor` (status, apply, answer, test, traffic, route test, ...) and `Tools` (stateless parsers). Enums are strings the service validates.
+- **Proto is the edge only.** The server converts to the domain types and calls `Snapshot.Validate`; the daemon runs as root and trusts nothing it receives. sing-box options and rule-sets travel as `bytes`, never modeled in proto.
+- **Compatibility.** proto3 drops unknown fields silently, so an old service would ignore `kill_switch`. `Status.api_rev` stays: any field that changes behavior raises `APIRevision`, and the app refuses a service older than the revision it needs.
+- **Size.** grpc-go's default message limit is 4 MB; a real snapshot passes it. Both sides set `MaxMessage` (64 MB). Open question: with 500 large lists a snapshot gets heavy; consider sending lists by hash and uploading only changed ones.
+- **Credentials** travel in requests. No interceptor logs a message, and errors never echo a request field.
+- The service is independent of the listener (`api.Register`), so mobile serves it in-process.
+- Generated code is committed; `scripts/proto.sh` regenerates it and CI fails on a diff.
+- **Dart transport, unverified:** whether `package:grpc` can dial a unix socket on macOS and Linux, and what Windows needs (named pipe, or a localhost port with a token). Check before building `link`.
 
 ### 3. `app` (Flutter monorepo, melos)
 
 | Package | Role | Depends on |
 |---|---|---|
-| `wire` | Generated Dart types from `supervisor/api`. Never hand-edited. | none |
+| `wire` | Generated Dart gRPC stubs and types from `supervisor/api/proto`. Never hand-edited. | none |
 | `store` | Drift DB, migrations, DAOs. Sole DB writer. | none |
 | `domain` | Models, snapshot builder, Auto Select, stats merge. Pure Dart. | `wire`, `store` |
-| `native` | FFI bindings to `bridge`, isolate wrappers | none |
+| `native` | FFI bindings to `ffi`, isolate wrappers | none |
 | `link` | Supervisor client: transports per platform (socket, pipe, channel), reconnect, event stream, version handshake | `wire` |
 | `updater` | List and app update checks, downloads, verification via `native` | `native` |
 | `ui` | Design system, no business logic | none |
 | `app` | Screens, state, platform runners, Kotlin and Swift tunnel shells | all |
-| `native/bridge` (Go module) | Stateless JSON-in/JSON-out over `rules`, `lists`, `importers`, `config`, optionally `srs`. c-shared (desktop, Android) and gomobile or c-archive (iOS). No DB, no callbacks, no goroutines that outlive a call. | `core` |
+| `native/ffi` (the `core/ffi` package) | Stateless JSON-in/JSON-out over `rules`, `lists`, `importers`, `config`, optionally `srs`. c-shared (desktop, Android) and gomobile or c-archive (iOS). No DB, no callbacks, no goroutines that outlive a call. | `core` |
 
 ## Data flow
 
 Dart builds a snapshot, sends it over the platform link (`link` to `ipc` to `supervisor`). The supervisor re-validates it and runs `core.Instance`. Status and events come back the same way.
 
-Lists: `updater` downloads (conditional GET, size cap, streaming) to the app's cache, then `bridge` verifies hash and signature and parses. The app never writes the engine's `WorkDir`: sing-box reloads rule-set files only when they are rewritten in place (truncate and write, never rename), and the supervisor owns that. Do not resend big lists in every snapshot: reference them by hash (**VERIFY** how the Swift app does this now).
+Lists: `updater` downloads (conditional GET, size cap, streaming) to the app's cache, then `ffi` verifies hash and signature and parses. The app never writes the engine's `WorkDir`: sing-box reloads rule-set files only when they are rewritten in place (truncate and write, never rename), and the supervisor owns that. Do not resend big lists in every snapshot: reference them by hash (**VERIFY** how the Swift app does this now).
 
 ## Per-platform tunnel backend
 
@@ -96,7 +112,7 @@ Daemons remain only on Windows and Linux (and macOS until the Network Extension)
 - FFI: pass paths, not payloads. Run on isolates. Page large results.
 - DB: WAL, transactions for batches, a Drift background isolate, the 5-minute stats recorder, indices on query paths.
 - iOS packet tunnel has a hard memory limit (about 50 MB, **VERIFY**). Keep the supervisor lean there. Keep geo and probes out unless needed.
-- Binary size: build tags per platform. `bridge` links no engine unless `srs` is used.
+- Binary size: build tags per platform. `ffi` links no engine unless `srs` is used.
 
 ## Security
 
@@ -126,7 +142,7 @@ Daemons remain only on Windows and Linux (and macOS until the Network Extension)
    - Add the dependency-rule checks to CI.
    - Gate: `gofmt`, `go vet`, `go test -race` incl. the build-tag run, cross-compile; macOS app unchanged.
 2. **`platform` darwin parts and `platform/ipc`** from `macos/daemon`: `killswitch` (pf), `netbind`, `service`, `secrets`, `legacy`, `cmd/splitrouted`. The Swift app keeps working through them. Write the `killswitch` contract test suite here, before the Windows and Linux implementations exist.
-3. **`bridge` and `wire`.** Decide the FFI shape (**VERIFY**): `dart:ffi` over c-shared versus gomobile. Measure binary size for desktop and iOS, with and without `srs`. Prototype `IngestList`.
+3. **`ffi` and `wire`.** Decide the FFI shape (**VERIFY**): `dart:ffi` over c-shared versus gomobile. Measure binary size for desktop and iOS, with and without `srs`. Prototype `IngestList`.
 4. **Dart data layer** (`store`, `domain`, `link`, `native`, `updater`): port the GRDB schema and 27 migrations to Drift (**VERIFY** a real current DB opens unchanged), snapshot builder, Auto Select, stats, subscriptions, update checks. Port the 98 Swift tests. Gate: golden snapshot JSON equals the Swift builder's for the same input.
 5. **Flutter UI on macOS.** Replace Swift UI pages one area at a time. Freeze the Swift writer at cutover. Do not keep two store implementations alive long.
 6. **Android** (~2 months): `VpnService`, gomobile `platform/mobile`, Play VPN declaration. VERIFY core (OpenVPN etc.) builds and runs on mobile.
