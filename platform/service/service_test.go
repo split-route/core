@@ -48,6 +48,9 @@ func TestInstallOrderOnDarwin(t *testing.T) {
 	var wrote string
 	r := func(name string, args ...string) (string, error) {
 		calls = append(calls, name+" "+strings.Join(args, " "))
+		if args[0] == "print" {
+			return "Could not find service", errors.New("exit 113") // nothing loaded: no waiting
+		}
 		return "", nil
 	}
 	w := func(p string, b []byte, m os.FileMode) error { wrote = p; return nil }
@@ -159,3 +162,6 @@ func TestInstallWaitsForTheOldServiceAndRetriesTheBootstrap(t *testing.T) {
 		t.Errorf("err=%v boots=%d", err, boots)
 	}
 }
+
+// No test waits for real: the waits are for launchd, which the fakes are not.
+func init() { sleep = func(time.Duration) {} }
