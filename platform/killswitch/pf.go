@@ -29,8 +29,6 @@ import (
 
 const (
 	pfctlPath = "/sbin/pfctl"
-	// Apple's pf.conf evaluates only anchors under com.apple/.
-	anchor = "com.apple/250.splitroute"
 	// markerName is the file in the state directory that exists while the rules should be loaded:
 	// "lan" or "nolan". It is the one thing the service keeps on disk (root, 0600).
 	markerName = "killswitch"
@@ -76,6 +74,7 @@ var pfToken = regexp.MustCompile(`Token\s*:\s*(\d+)`)
 
 // PF is the macOS kill switch: it owns the pf anchor. The supervisor's Apply is its only caller, under its apply lock.
 type PF struct {
+	anchor string // Apple's pf.conf evaluates only anchors under com.apple/
 	run    func(args []string, stdin string) (string, error)
 	marker string // path of the marker file
 
@@ -86,9 +85,13 @@ type PF struct {
 	err    string
 }
 
-// NewPF keeps its marker file in stateDir.
-func NewPF(stateDir string) *PF {
-	return &PF{run: runPF, marker: filepath.Join(stateDir, markerName)}
+// Anchor is the pf anchor of a service: Apple's pf.conf evaluates only anchors under com.apple/. Two services with different
+// names never touch each other's rules.
+func Anchor(name string) string { return "com.apple/250." + name }
+
+// NewPF keeps its marker file in stateDir and its rules in anchor.
+func NewPF(stateDir, anchor string) *PF {
+	return &PF{anchor: anchor, run: runPF, marker: filepath.Join(stateDir, markerName)}
 }
 
 // Set makes the anchor match the snapshot. Arming reloads the rules every time
@@ -158,7 +161,7 @@ func (k *PF) arm(lan bool) error {
 			k.token = m[1]
 		}
 	}
-	if out, err := k.run([]string{"-a", anchor, "-f", "-"}, rules(lan)); err != nil {
+	if out, err := k.run([]string{"-a", k.anchor, "-f", "-"}, rules(lan)); err != nil {
 		return fmt.Errorf("kill switch: load rules: %w: %s", err, strings.TrimSpace(out))
 	}
 	k.armed, k.synced = true, true
@@ -166,7 +169,7 @@ func (k *PF) arm(lan bool) error {
 }
 
 func (k *PF) disarm() error {
-	if out, err := k.run([]string{"-a", anchor, "-F", "all"}, ""); err != nil {
+	if out, err := k.run([]string{"-a", k.anchor, "-F", "all"}, ""); err != nil {
 		return fmt.Errorf("kill switch: flush rules: %w: %s", err, strings.TrimSpace(out))
 	}
 	if err := os.Remove(k.marker); err != nil && !errors.Is(err, fs.ErrNotExist) {
@@ -188,7 +191,7 @@ func (k *PF) Status() (armed bool, err string) {
 
 // Off is `splitroute killswitch off`: the way out when the app can't be reached. The app re-arms on its next snapshot
 // unless its setting is off too.
-func Off(stateDir string) error {
+func Off(stateDir, anchor string) error {
 	out, err := runPF([]string{"-a", anchor, "-F", "all"}, "")
 	if err != nil {
 		return fmt.Errorf("%w: %s", err, strings.TrimSpace(out))

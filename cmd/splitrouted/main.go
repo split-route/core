@@ -26,9 +26,14 @@ import (
 // version is set at build time (-X main.version=...).
 var version = "dev"
 
-const defaultState = "/var/db/splitroute"
+// name is this service's identity on the machine: its socket, state directory and pf anchor. It differs from the Swift app's
+// service ("splitroute") on purpose, so both can be installed while the new app is built; the release that replaces the old
+// service changes it back, once.
+const name = "splitroute-next"
 
-const usage = `splitrouted is the Split Route service. The app starts it (launchd or systemd: "splitrouted watch").
+const defaultState = "/var/db/" + name
+
+const usage = `splitrouted is the Split Route service ("splitroute-next": side by side with the old one). The app starts it (launchd or systemd: "splitrouted watch").
 
 usage:
   splitrouted watch           run the service (root)
@@ -73,7 +78,7 @@ func main() {
 			fmt.Fprint(os.Stderr, usage)
 			os.Exit(2)
 		}
-		if err := killswitch.Off(defaultState); err != nil {
+		if err := killswitch.Off(defaultState, killswitch.Anchor(name)); err != nil {
 			log.Fatalf("splitrouted: %v", err)
 		}
 		fmt.Println("kill switch rules removed; turn it off in the app too, or the next change puts them back")
@@ -93,7 +98,7 @@ func serve(stateDir string) error {
 	if err != nil {
 		return err
 	}
-	ln, err := ipc.Listen(runtime.GOOS)
+	ln, err := ipc.Listen(runtime.GOOS, name)
 	if err != nil {
 		return fmt.Errorf("control socket: %w", err) // without it nothing can drive the service
 	}

@@ -30,7 +30,7 @@ func newApp(stateDir string, f func(config.Config) (supervisor.Engine, error)) (
 	s, err := supervisor.New(supervisor.Config{
 		Version:    version,
 		WorkDir:    filepath.Join(stateDir, "engine"),
-		KillSwitch: killswitch.New(stateDir),
+		KillSwitch: killswitch.New(stateDir, killswitch.Anchor(name)),
 		Network:    netbind.Network{},
 		NewEngine:  f,
 		Cleanup:    a.old.Cleanup,

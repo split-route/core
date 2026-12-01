@@ -14,9 +14,10 @@ type Switch interface {
 
 // New is the kill switch of this OS. An OS with none gets one that refuses to arm: asking for protection that can't be given
 // fails the apply, so the VPN never comes up believing it is protected. Turning it off always works.
-func New(stateDir string) Switch {
+// anchor is the pf anchor (see Anchor).
+func New(stateDir, anchor string) Switch {
 	if runtime.GOOS == "darwin" {
-		return NewPF(stateDir)
+		return NewPF(stateDir, anchor)
 	}
 	return unsupported{}
 }
