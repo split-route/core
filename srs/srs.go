@@ -121,15 +121,12 @@ func checkRules(rs []option.HeadlessRule) error {
 // IsRuleSetBinary is whether data is a sing-box binary rule-set (.srs): they start with "SRS".
 func IsRuleSetBinary(data []byte) bool { return bytes.HasPrefix(data, singsrs.MagicBytes[:]) }
 
-// MaxRuleSetBytes bounds one rule-set file.
-const MaxRuleSetBytes = 16 << 20
-
 // NormalizeRuleSet reads a rule-set as people share them, a binary .srs or sing-box's JSON source, checks that the engine
 // can run it, and returns it as the binary file the engine reads. A binary one is returned as it came: nothing in it
 // is changed, so everything sing-box supports in a rule-set is supported here, and the number of rules.
 func NormalizeRuleSet(data []byte) (srsData []byte, nRules int, err error) {
-	if len(data) > MaxRuleSetBytes {
-		return nil, 0, fmt.Errorf("the rule-set is larger than %d MB", MaxRuleSetBytes>>20)
+	if len(data) > config.MaxRuleSetBytes {
+		return nil, 0, fmt.Errorf("the rule-set is larger than %d MB", config.MaxRuleSetBytes>>20)
 	}
 	var compat option.PlainRuleSetCompat
 	if IsRuleSetBinary(data) {

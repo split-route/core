@@ -270,3 +270,6 @@ func (s RuleSpec) Normalized() RuleSpec {
 	n.Applications = nil
 	return n
 }
+
+// MaxRuleSetBytes bounds one rule-set file.
+const MaxRuleSetBytes = 16 << 20
