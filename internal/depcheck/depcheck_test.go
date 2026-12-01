@@ -40,3 +40,18 @@ func TestRootDoesNotImportSupervisorOrPlatform(t *testing.T) {
 		}
 	}
 }
+
+// The supervisor reaches the platform only through its interfaces (KillSwitch, Network); cmd/ wires the two together.
+func TestSupervisorDoesNotImportPlatform(t *testing.T) {
+	cmd := exec.Command("go", "list", "-deps", "./supervisor/...")
+	cmd.Dir = "../.."
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("go list: %v\n%s", err, out)
+	}
+	for _, pkg := range strings.Fields(string(out)) {
+		if strings.Contains(pkg, "/platform") {
+			t.Errorf("the supervisor depends on %s", pkg)
+		}
+	}
+}

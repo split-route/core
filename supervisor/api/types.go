@@ -517,5 +517,3 @@ type LegacySub struct {
 	URL   string `json:"url"`
 	Usage *Usage `json:"usage,omitempty"`
 }
-
-var errNeedSnapshot = errors.New("apply needs a snapshot")

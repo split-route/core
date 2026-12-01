@@ -15,6 +15,8 @@ tests, and the plan is in `PLAN.md`.
 | `config` | `Config` and its validation, `Build` (Config to a sing-box config, pure and deterministic), chain and endpoint checks, `RuleSpec` | no |
 | `srs` | Rules and rule-sets to sing-box's binary format and back | yes |
 | `core` | `Instance`: one sing-box instance, `RouteTest`, session drivers, stats tracker | yes |
+| `supervisor` | Desired state in, running instance out; `supervisor/api` is the gRPC control API | via core |
+| `platform/...` | Per-OS code: local socket with peer authentication (more to come) | no |
 | `status` | What a running instance reports: tunnel states, challenges, events, traffic counters | no |
 | `importers/...` | Share links, `.ovpn` and sing-box JSON to tunnel options, fail-closed | no |
 

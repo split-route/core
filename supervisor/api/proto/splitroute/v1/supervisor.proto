@@ -1,0 +1,323 @@
+// The control API of the supervisor (the privileged daemon, or the VPN service on mobile).
+//
+// Rules for changing it:
+//   - Only add fields and RPCs. Never reuse or renumber a field.
+//   - proto3 drops fields an older service doesn't know, silently. A field that changes what the service does (a kill
+//     switch, a block rule, a chain) must raise API_REV in supervisor/api, which the app checks against Status.api_rev.
+//   - Credentials (password, key_password) travel in these messages: never log a message or put one in an error.
+//   - Enums are strings (action, state, format); the service validates them, so an unknown value is refused, never guessed.
+syntax = "proto3";
+
+package splitroute.v1;
+
+import "google/protobuf/timestamp.proto";
+
+option go_package = "github.com/split-route/core/supervisor/api/pb/splitroute/v1;splitroutev1";
+
+service Supervisor {
+  rpc Status(StatusRequest) returns (StatusResponse);
+  // Apply takes the whole desired state. Sending the same snapshot twice changes nothing.
+  rpc Apply(ApplyRequest) returns (ApplyResponse);
+  rpc Answer(AnswerRequest) returns (AnswerResponse);
+  rpc Test(TestRequest) returns (TestResponse);
+  rpc ServerCountries(ServerCountriesRequest) returns (ServerCountriesResponse);
+  rpc Traffic(TrafficRequest) returns (TrafficResponse);
+  rpc Logs(LogsRequest) returns (LogsResponse);
+  rpc RouteTest(RouteTestRequest) returns (RouteResult);
+  rpc ExitIp(ExitIpRequest) returns (ExitIpResponse);
+  // Restart makes the service exit so its supervisor (launchd, systemd) starts the updated binary.
+  rpc Restart(RestartRequest) returns (RestartResponse);
+  rpc LegacyExport(LegacyExportRequest) returns (LegacyState);
+}
+
+// Tools are stateless: the parsers live in the core, so the app asks. They need no engine.
+service Tools {
+  rpc CheckProfile(CheckProfileRequest) returns (TunnelCheck);
+  rpc ParseLinks(ParseLinksRequest) returns (Nodes);
+  rpc ParseEntries(ParseEntriesRequest) returns (Entries);
+  rpc CheckRules(CheckRulesRequest) returns (CheckRulesResponse);
+  rpc CheckRuleSet(CheckRuleSetRequest) returns (RuleSetInfo);
+  rpc CanonEntries(CanonEntriesRequest) returns (CanonEntriesResponse);
+}
+
+// ---- snapshot ----
+
+message ApplyRequest { Snapshot snapshot = 1; }
+message ApplyResponse {}
+
+message Snapshot {
+  bool vpn = 1;
+  bool lists_on = 2;
+  string selected = 3;
+  FinalSpec final = 4;
+  bool block_quic = 5;
+  bool block_stun = 6;
+  bool stats = 7;
+  bool block_ipv6 = 8;
+  string tls_fingerprint = 9;
+  repeated string retry = 10;
+  bool load_all = 11;
+  string bootstrap = 12;
+  DnsSpec dns = 13;
+  TunSpec tun = 14;
+  bool kill_switch = 15;
+  bool kill_switch_lan = 16;
+  repeated TunnelSpec tunnels = 17;
+  repeated ListSpec lists = 18;
+}
+
+message FinalSpec {
+  string action = 1; // direct, block or tunnel; empty means tunnel
+  string tunnel = 2;
+}
+
+message DnsSpec {
+  string type = 1;
+  string server = 2;
+}
+
+message TunSpec {
+  string stack = 1;
+  int32 mtu = 2;
+}
+
+message TunnelSpec {
+  string id = 1;
+  string name = 2;
+  string protocol = 3;
+  string profile = 4;
+  bytes options = 5; // JSON: the engine's options, which the core refuses if they could read a file or steer its own traffic
+  bool needs_auth = 6;
+  string username = 7;
+  string password = 8;
+  string via = 9;
+  string key_password = 10;
+}
+
+message ListSpec {
+  string name = 1;
+  string action = 2;
+  string tunnel = 3;
+  string format = 4;
+  repeated string entries = 5;
+  string text = 6;
+  RuleSpec rules = 7;
+  bytes data = 8;
+}
+
+message RuleSpec {
+  string mode = 1;
+  bool invert = 2;
+  repeated string domain = 3;
+  repeated string domain_suffix = 4;
+  repeated string domain_keyword = 5;
+  repeated string domain_regex = 6;
+  repeated string ip_cidr = 7;
+  repeated uint32 port = 8;
+  repeated string port_range = 9;
+  repeated string process_name = 10;
+  repeated string process_path = 11;
+  repeated string process_path_regex = 12;
+  repeated string applications = 13;
+  repeated string network = 14;
+  repeated string protocol = 15;
+  repeated string client = 16;
+  int32 ip_version = 17;
+}
+
+// ---- status ----
+
+message StatusRequest {}
+
+message StatusResponse {
+  string version = 1;
+  // api_rev is supervisor/api.API_REV of the service: the app compares it with the one it needs.
+  int32 api_rev = 2;
+  // boot_id is new for every run; when it changes the service has no state and the app sends its snapshot.
+  string boot_id = 3;
+  bool running = 4;
+  int32 connected = 5;
+  map<string, TunnelStatus> tunnels = 6;
+  repeated ListCount lists = 7;
+  google.protobuf.Timestamp applied_at = 8;
+  int64 connected_since_ms = 9;
+  repeated string warnings = 10;
+  string error = 11;
+  string unavailable = 12;
+  KillSwitchStatus kill_switch = 13;
+}
+
+message TunnelStatus {
+  string state = 1;
+  string error = 2;
+  string need = 3;
+  string local_ip = 4;
+  string remote_ip = 5;
+  google.protobuf.Timestamp since = 6;
+}
+
+message ListCount {
+  string name = 1;
+  string action = 2;
+  int32 entries = 3;
+}
+
+message KillSwitchStatus {
+  bool armed = 1;
+  string error = 2;
+}
+
+// ---- actions and measurements ----
+
+message AnswerRequest {
+  string id = 1;
+  string username = 2;
+  string password = 3;
+}
+message AnswerResponse {}
+
+message TestRequest {
+  repeated string ids = 1;
+  string method = 2; // "", connect, tcp or icmp
+  string url = 3;    // https only
+  int32 timeout_ms = 4;
+}
+message TestResponse { map<string, TestResult> results = 1; }
+message TestResult {
+  int32 ms = 1;
+  string error = 2;
+  string detail = 3;
+}
+
+message ServerCountriesRequest { repeated string ids = 1; }
+message ServerCountriesResponse { map<string, string> countries = 1; }
+
+message TrafficRequest {
+  int64 since_bucket = 1;
+  int64 since_speed_ms = 2; // 0 leaves the speeds out
+}
+message TrafficResponse {
+  bool recording = 1; // false while the snapshot's stats flag is off: nothing below is set
+  repeated TrafficBucket buckets = 2;
+  repeated SpeedSample speeds = 3;
+  TrafficSession session = 4;
+}
+message TrafficBucket {
+  int64 bucket = 1;
+  int64 direct_down = 2;
+  int64 direct_up = 3;
+  int64 proxy_down = 4;
+  int64 proxy_up = 5;
+  int64 peak_down = 6;
+  int64 peak_up = 7;
+}
+message TrafficSession {
+  int64 since_ms = 1;
+  int64 down = 2;
+  int64 up = 3;
+  int64 peak_down = 4;
+  int64 peak_up = 5;
+}
+message SpeedSample {
+  int64 t_ms = 1;
+  int64 down = 2;
+  int64 up = 3;
+}
+
+message LogsRequest {}
+message LogsResponse { repeated string lines = 1; }
+
+message RouteTestRequest { string query = 1; }
+message RouteResult {
+  string kind = 1; // list, local, ipv6 or default
+  string list = 2;
+  string action = 3;
+  string tunnel = 4;
+  repeated string notes = 5;
+}
+
+message ExitIpRequest {}
+message ExitIpResponse {
+  string ip = 1;
+  string country = 2;
+}
+
+message RestartRequest {}
+message RestartResponse {}
+
+message LegacyExportRequest {}
+message LegacyState {
+  map<string, LegacyTunnel> tunnels = 1;
+  map<string, LegacySub> subscriptions = 2;
+}
+message LegacyTunnel {
+  string profile = 1;
+  string options = 2;
+}
+message LegacySub {
+  string url = 1;
+  Usage usage = 2;
+}
+message Usage {
+  int64 upload = 1;
+  int64 download = 2;
+  int64 total = 3;
+  int64 expire = 4;
+}
+
+// ---- tools ----
+
+message CheckProfileRequest { string text = 1; }
+message TunnelCheck {
+  repeated string remotes = 1;
+  bool needs_auth = 2;
+  bool key_encrypted = 3;
+  repeated string scripts = 4;
+  int32 script_security = 5;
+  string refused = 6;
+}
+
+message ParseLinksRequest { string text = 1; }
+message Nodes {
+  repeated Node nodes = 1;
+  repeated Skipped skipped = 2;
+}
+message Node {
+  string name = 1;
+  string protocol = 2;
+  bytes options = 3; // JSON
+  string server = 4;
+  string warning = 5;
+}
+message Skipped {
+  string label = 1;
+  string reason = 2;
+}
+
+message ParseEntriesRequest {
+  string text = 1;
+  string format = 2; // custom, import or release
+  bool want_lines = 3;
+}
+message Entries {
+  int32 count = 1;
+  int32 skipped = 2;
+  repeated string lines = 3;
+}
+
+message CheckRulesRequest { RuleSpec rules = 1; }
+message CheckRulesResponse {}
+
+message CheckRuleSetRequest { bytes data = 1; } // a sing-box .srs, or its JSON source
+message RuleSetInfo {
+  bytes data = 1;
+  int32 rules = 2;
+}
+
+message CanonEntriesRequest { repeated string lines = 1; }
+message CanonEntriesResponse { repeated Canon canon = 1; }
+message Canon {
+  string line = 1;
+  string entry = 2;
+  string error = 3;
+}
