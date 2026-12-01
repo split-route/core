@@ -43,7 +43,6 @@ func TestRenderEscapesTheBinaryInTheXML(t *testing.T) {
 
 func TestInstallOrderOnDarwin(t *testing.T) {
 	sleep = func(time.Duration) {}
-	defer func() { sleep = time.Sleep }()
 	var calls []string
 	var wrote string
 	r := func(name string, args ...string) (string, error) {
@@ -123,7 +122,6 @@ func TestCopyBinaryReplacesWholeAndRefusesWhatIsNotAFile(t *testing.T) {
 func TestInstallWaitsForTheOldServiceAndRetriesTheBootstrap(t *testing.T) {
 	var sleeps int
 	sleep = func(time.Duration) { sleeps++ }
-	defer func() { sleep = time.Sleep }()
 	prints, boots := 0, 0
 	r := func(name string, args ...string) (string, error) {
 		switch args[0] {
