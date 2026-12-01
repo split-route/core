@@ -20,6 +20,7 @@ import (
 
 	"github.com/split-route/core/platform/ipc"
 	"github.com/split-route/core/platform/killswitch"
+	"github.com/split-route/core/platform/service"
 	"github.com/split-route/core/supervisor/api"
 )
 
@@ -37,6 +38,8 @@ const usage = `splitrouted is the Split Route service ("splitroute-next": side b
 
 usage:
   splitrouted watch           run the service (root)
+  splitrouted install         install this binary as the system service and start it (root)
+  splitrouted uninstall       stop and remove the system service, and its kill switch rules (root)
   splitrouted killswitch off  remove the kill switch's firewall rules (root)
   splitrouted version
 `
@@ -71,6 +74,13 @@ func main() {
 			log.Fatal("splitrouted: the service needs root (it creates the tunnel device)")
 		}
 		if err := serve(defaultState); err != nil {
+			log.Fatalf("splitrouted: %v", err)
+		}
+	case "install", "uninstall":
+		if os.Geteuid() != 0 {
+			log.Fatalf("splitrouted: %s needs root", os.Args[1])
+		}
+		if err := manage(os.Args[1]); err != nil {
 			log.Fatalf("splitrouted: %v", err)
 		}
 	case "killswitch":
@@ -109,4 +119,21 @@ func serve(stateDir string) error {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 	return a.run(ctx)
+}
+
+// manage installs or removes the system service.
+func manage(what string) error {
+	if what == "install" {
+		self, err := os.Executable()
+		if err != nil {
+			return err
+		}
+		return service.Install(service.Spec{Name: name, Binary: self})
+	}
+	// The firewall rules outlive the service by design: removing the service without removing them would leave the network
+	// blocked with nobody to lift it.
+	if err := killswitch.Off(defaultState, killswitch.Anchor(name)); err != nil {
+		log.Printf("kill switch rules: %v", err)
+	}
+	return service.Uninstall(name)
 }
