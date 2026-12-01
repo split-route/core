@@ -16,6 +16,10 @@ never rewritten from scratch (the tests carry the security rules).
 | `supervisor` | Desired state in, running instance out (Apply, retries, credentials in memory, kill switch and network through interfaces) | via core |
 | `supervisor/api` | The control API: `proto/` is the source of truth, `pb/` is generated (`scripts/proto.sh`), domain types and `Snapshot.Validate`, the gRPC adapter | no |
 | `platform/ipc` | Local socket with peer authentication (gRPC transport credentials) | no |
+| `platform/killswitch` | pf kill switch (macOS); other systems refuse to arm, never pretend | no |
+| `platform/netbind` | Bind sockets and pings to the physical interface (macOS; stubs elsewhere) | no |
+| `platform/legacy` | Cleanup and export of what macOS versions before 0.11 left; delete when unneeded | no |
+| `cmd/splitrouted` | The desktop daemon: the only place that wires supervisor to platform | yes |
 
 ## Rules
 

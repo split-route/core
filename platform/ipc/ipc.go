@@ -67,3 +67,10 @@ func (peerCreds) Info() credentials.ProtocolInfo {
 }
 func (c peerCreds) Clone() credentials.TransportCredentials { return c }
 func (peerCreds) OverrideServerName(string) error           { return nil }
+
+// RootOrAdmin is the policy of the desktop service: root, and on macOS the members of the admin group (they can sudo anyway,
+// and the socket's group is admin). Elsewhere only root.
+func RootOrAdmin() Allow {
+	admin, hasAdmin := adminGID()
+	return func(p Peer) bool { return p.UID == 0 || (hasAdmin && p.HasGroup(admin)) }
+}
