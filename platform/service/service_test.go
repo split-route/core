@@ -5,6 +5,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestRenderRefusesWhatCouldBreakOutOfTheFile(t *testing.T) {
@@ -41,6 +42,8 @@ func TestRenderEscapesTheBinaryInTheXML(t *testing.T) {
 }
 
 func TestInstallOrderOnDarwin(t *testing.T) {
+	sleep = func(time.Duration) {}
+	defer func() { sleep = time.Sleep }()
 	var calls []string
 	var wrote string
 	r := func(name string, args ...string) (string, error) {
@@ -59,7 +62,7 @@ func TestInstallOrderOnDarwin(t *testing.T) {
 	if wrote != "/Library/LaunchDaemons/io.github.aliraghebi.splitroute-next.plist" {
 		t.Errorf("wrote %s", wrote)
 	}
-	want := []string{"/bin/launchctl bootout system/io.github.aliraghebi.splitroute-next", "/bin/launchctl bootstrap system " + wrote}
+	want := []string{"/bin/launchctl bootout system/io.github.aliraghebi.splitroute-next", "/bin/launchctl print system/io.github.aliraghebi.splitroute-next", "/bin/launchctl bootstrap system " + wrote}
 	if strings.Join(calls, "|") != strings.Join(want, "|") {
 		t.Errorf("calls = %v", calls)
 	}
@@ -109,5 +112,50 @@ func TestCopyBinaryReplacesWholeAndRefusesWhatIsNotAFile(t *testing.T) {
 	}
 	if err := copyBinary(dir, dir+"/x"); err == nil {
 		t.Error("a directory was copied as a binary")
+	}
+}
+
+// A running service takes seconds to stop: bootstrapping at once failed with "Input/output error". The install waits until launchd
+// has let go of the old one, and tries the bootstrap again if it is still refused.
+func TestInstallWaitsForTheOldServiceAndRetriesTheBootstrap(t *testing.T) {
+	var sleeps int
+	sleep = func(time.Duration) { sleeps++ }
+	defer func() { sleep = time.Sleep }()
+	prints, boots := 0, 0
+	r := func(name string, args ...string) (string, error) {
+		switch args[0] {
+		case "print":
+			prints++
+			if prints <= 3 {
+				return "found", nil // still shutting down
+			}
+			return "Could not find service", errors.New("exit 113")
+		case "bootstrap":
+			boots++
+			if boots <= 2 {
+				return "Bootstrap failed: 5: Input/output error", errors.New("exit 5")
+			}
+		}
+		return "", nil
+	}
+	err := install("darwin", Spec{Name: "ok", Binary: "/x"}, r, func(string, []byte, os.FileMode) error { return nil }, func(string, string) error { return nil })
+	if err != nil || prints != 4 || boots != 3 {
+		t.Errorf("err=%v prints=%d boots=%d", err, prints, boots)
+	}
+	if sleeps != 3+2 {
+		t.Errorf("sleeps = %d", sleeps)
+	}
+	// A bootstrap that keeps failing is an error, after a bounded number of tries.
+	boots = 0
+	always := func(name string, args ...string) (string, error) {
+		if args[0] == "bootstrap" {
+			boots++
+			return "Bootstrap failed: 5", errors.New("exit 5")
+		}
+		return "", errors.New("gone")
+	}
+	err = install("darwin", Spec{Name: "ok", Binary: "/x"}, always, func(string, []byte, os.FileMode) error { return nil }, func(string, string) error { return nil })
+	if err == nil || boots != 6 {
+		t.Errorf("err=%v boots=%d", err, boots)
 	}
 }

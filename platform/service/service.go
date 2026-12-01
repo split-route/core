@@ -15,6 +15,7 @@ import (
 	"runtime"
 	"strings"
 	"text/template"
+	"time"
 )
 
 // Spec is what to install.
@@ -132,6 +133,19 @@ func run(name string, args ...string) (string, error) {
 	return string(out), err
 }
 
+// sleep is time.Sleep; tests replace it.
+var sleep = time.Sleep
+
+// waitUnloaded polls until launchd has no service at target, for at most about 20 seconds.
+func waitUnloaded(r runner, target string) {
+	for i := 0; i < 40; i++ {
+		if _, err := r("/bin/launchctl", "print", target); err != nil {
+			return // "Could not find service": it is gone
+		}
+		sleep(500 * time.Millisecond)
+	}
+}
+
 // Install writes the manager's file and starts the service. Run as root. Installing again replaces the file and restarts the
 // service, so an updated binary takes over.
 func Install(s Spec) error { return install(runtime.GOOS, s, run, os.WriteFile, copyBinary) }
@@ -151,14 +165,23 @@ func install(goos string, s Spec, r runner, write func(string, []byte, os.FileMo
 	switch goos {
 	case "darwin":
 		p := PlistPath(s.Name)
-		_, _ = r("/bin/launchctl", "bootout", "system/"+Label(s.Name)) // an older copy, if any
+		target := "system/" + Label(s.Name)
+		_, _ = r("/bin/launchctl", "bootout", target) // an older copy, if any
+		// bootout returns while the old service is still shutting down (a running one takes seconds to stop its engine); bootstrapping
+		// at once fails with "Input/output error". Wait until launchd no longer knows it.
+		waitUnloaded(r, target)
 		if err := write(p, []byte(text), 0o644); err != nil {
 			return err
 		}
-		if out, err := r("/bin/launchctl", "bootstrap", "system", p); err != nil {
-			return fmt.Errorf("launchctl bootstrap: %w: %s", err, strings.TrimSpace(out))
+		var out string
+		var err error
+		for attempt := 0; attempt < 6; attempt++ {
+			if out, err = r("/bin/launchctl", "bootstrap", "system", p); err == nil {
+				return nil
+			}
+			sleep(time.Second) // still tearing down, or launchd busy: the same call a moment later works
 		}
-		return nil
+		return fmt.Errorf("launchctl bootstrap: %w: %s", err, strings.TrimSpace(out))
 	case "linux":
 		if err := write(UnitPath(s.Name), []byte(text), 0o644); err != nil {
 			return err
