@@ -1,0 +1,155 @@
+// Package mobile runs the engine inside an Android app. Kotlin's VpnService owns the tunnel device and the system's network
+// callbacks and hands them to Go through [Platform]; the supervisor and its gRPC service are the desktop's, listening on a socket in
+// the app's private directory instead of a root service's. It is the only package built into the Android library (gomobile bind), so
+// every exported type here is limited to what gomobile can carry: integers, strings, and interfaces and structs of those.
+package mobile
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net"
+	"os"
+	"path/filepath"
+	"sync"
+
+	"google.golang.org/grpc"
+
+	core "github.com/split-route/core"
+	"github.com/split-route/core/config"
+	"github.com/split-route/core/platform/ipc"
+	"github.com/split-route/core/platform/killswitch"
+	"github.com/split-route/core/supervisor"
+	"github.com/split-route/core/supervisor/api"
+)
+
+// Platform is what Android gives the engine. Kotlin implements it (in the VpnService).
+type Platform interface {
+	// OpenTun establishes the VPN with these options and returns the tunnel's file descriptor. The engine duplicates it, so
+	// Kotlin keeps ownership of the one it returns.
+	OpenTun(options *TunConfig) (int32, error)
+	// Protect keeps a socket out of the VPN (VpnService.protect): the engine's own connections to its servers must not enter the
+	// tunnel they carry.
+	Protect(fd int32) error
+	// StartNetworkMonitor starts reporting the default network (the one the phone reaches the internet by, outside the VPN) to l, and
+	// calls it once with the current one.
+	StartNetworkMonitor(l NetworkListener) error
+	StopNetworkMonitor() error
+	// Interfaces is the phone's network interfaces as a JSON array of [NetworkInterface].
+	Interfaces() (string, error)
+}
+
+// NetworkListener is told which network is the default; Go implements it, Kotlin calls it.
+type NetworkListener interface {
+	// UpdateDefaultInterface: index -1 means no network.
+	UpdateDefaultInterface(name string, index int32, expensive, constrained bool)
+}
+
+var (
+	mu      sync.Mutex
+	current *running
+)
+
+type running struct {
+	cancel context.CancelFunc
+	srv    *grpc.Server
+	ln     net.Listener
+	sock   string
+	done   chan struct{}
+}
+
+// Start runs the engine and serves the control API on the unix socket socketPath, for this app's own user only. stateDir is where
+// the engine keeps its files. version is what the status reports. It returns once the socket is listening.
+func Start(stateDir, socketPath, version string, platform Platform) error {
+	mu.Lock()
+	defer mu.Unlock()
+	if current != nil {
+		return errors.New("the engine is already running")
+	}
+	if platform == nil {
+		return errors.New("mobile: a platform is required")
+	}
+	if err := os.MkdirAll(stateDir, 0o700); err != nil {
+		return err
+	}
+	p := newPlatform(platform)
+	sup, err := supervisor.New(supervisor.Config{
+		Version: version,
+		WorkDir: filepath.Join(stateDir, "engine"),
+		// No kill switch the app can arm: Android's "Block connections without VPN" is the user's, and a request to arm refuses.
+		KillSwitch: killswitch.New(stateDir, ""),
+		Network:    p,
+		NewEngine:  func(c config.Config) (supervisor.Engine, error) { return core.New(c, core.WithPlatform(p)) },
+	})
+	if err != nil {
+		return err
+	}
+	ln, err := listen(socketPath)
+	if err != nil {
+		return fmt.Errorf("control socket: %w", err)
+	}
+	// Only this app's own user: the socket sits in the app's private directory already, and the kernel says who is on the other end.
+	uid := uint32(os.Getuid())
+	srv := grpc.NewServer(append(api.ServerOptions(), grpc.Creds(ipc.Credentials(func(peer ipc.Peer) bool { return peer.UID == uid })))...)
+	api.Register(srv, backend{sup})
+	go srv.Serve(ln)
+	ctx, cancel := context.WithCancel(context.Background())
+	r := &running{cancel: cancel, srv: srv, ln: ln, sock: socketPath, done: make(chan struct{})}
+	go func() {
+		defer close(r.done)
+		_ = sup.Run(ctx)
+	}()
+	current = r
+	return nil
+}
+
+// Stop brings the tunnels down and closes the socket.
+func Stop() {
+	mu.Lock()
+	r := current
+	current = nil
+	mu.Unlock()
+	if r == nil {
+		return
+	}
+	r.cancel()
+	<-r.done
+	r.srv.Stop()
+	r.ln.Close()
+	_ = os.Remove(r.sock)
+}
+
+// Running reports whether Start has been called and not Stop.
+func Running() bool {
+	mu.Lock()
+	defer mu.Unlock()
+	return current != nil
+}
+
+// listen opens the socket with mode 0600 in a directory only this user can enter.
+func listen(path string) (net.Listener, error) {
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return nil, err
+	}
+	_ = os.Remove(path) // a stale socket from a run that was killed
+	ln, err := net.Listen("unix", path)
+	if err != nil {
+		return nil, err
+	}
+	if err := os.Chmod(path, 0o600); err != nil {
+		ln.Close()
+		return nil, err
+	}
+	return ln, nil
+}
+
+// backend is the supervisor plus what a desktop service adds: there is no service to restart and no old install to export.
+type backend struct{ *supervisor.Supervisor }
+
+func (backend) Restart() error {
+	return errors.New("the engine runs inside the app: there is no service to restart")
+}
+
+func (backend) LegacyExport() (api.LegacyState, error) {
+	return api.LegacyState{}, errors.New("there is no earlier install on this system")
+}
