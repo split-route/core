@@ -92,3 +92,20 @@ func TestRestartBarrier(t *testing.T) {
 		t.Error("a hold that could not arm stayed held")
 	}
 }
+
+// A local proxy has no tun to guard: a restart (a port change, a port taken) arms nothing, so a failed start can not leave the
+// firewall blocking a machine.
+func TestRestartBarrierSkipsTheProxy(t *testing.T) {
+	ks := &fakeKS{}
+	g := newKillGuard(ks)
+	g.setProxy(true)
+	g.hold()
+	if armed, _ := ks.Status(); armed {
+		t.Fatal("a proxy restart armed the firewall")
+	}
+	g.setProxy(false)
+	g.hold()
+	if armed, _ := ks.Status(); !armed {
+		t.Fatal("a tun restart must still be guarded")
+	}
+}

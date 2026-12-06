@@ -16,6 +16,7 @@ type killGuard struct {
 	mu      sync.Mutex
 	on, lan bool // what the last snapshot asked for
 	held    bool // a restart is under way, or failed
+	proxy   bool // the engine runs as a local proxy: no tun, nothing to hold
 }
 
 func newKillGuard(ks KillSwitch) *killGuard { return &killGuard{ks: ks} }
@@ -34,11 +35,19 @@ func (g *killGuard) Set(on, lan bool) error {
 func (g *killGuard) Restore()               { g.ks.Restore() }
 func (g *killGuard) Status() (bool, string) { return g.ks.Status() }
 
+// setProxy tells the guard the engine runs as a local proxy, which has no tun to guard: a restart then arms nothing (a failed
+// start, a port taken, would leave the firewall blocking a machine with no VPN to blame).
+func (g *killGuard) setProxy(on bool) {
+	g.mu.Lock()
+	g.proxy = on
+	g.mu.Unlock()
+}
+
 // hold arms the firewall (with the local network allowed, as the engine does) unless it already is.
 func (g *killGuard) hold() {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	if g.held {
+	if g.held || g.proxy {
 		return
 	}
 	g.held = true

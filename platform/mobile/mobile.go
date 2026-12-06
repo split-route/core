@@ -18,7 +18,6 @@ import (
 	core "github.com/split-route/core"
 	"github.com/split-route/core/config"
 	"github.com/split-route/core/platform/ipc"
-	"github.com/split-route/core/platform/killswitch"
 	"github.com/split-route/core/supervisor"
 	"github.com/split-route/core/supervisor/api"
 )
@@ -37,6 +36,10 @@ type Platform interface {
 	StopNetworkMonitor() error
 	// Interfaces is the phone's network interfaces as a JSON array of [NetworkInterface].
 	Interfaces() (string, error)
+	// SetKillSwitch arms or releases the kill switch's hole: a tunnel that takes the given routes (comma-separated "address/prefix")
+	// and drops every packet. Armed, Kotlin holds it whenever the real tunnel is not up and until the real one replaces it. An error
+	// means it could not be armed. Releasing it also closes it.
+	SetKillSwitch(on bool, inet4Routes, inet6Routes string) error
 }
 
 // NetworkListener is told which network is the default; Go implements it, Kotlin calls it.
@@ -74,10 +77,9 @@ func Start(stateDir, socketPath, version string, platform Platform) error {
 	}
 	p := newPlatform(platform)
 	sup, err := supervisor.New(supervisor.Config{
-		Version: version,
-		WorkDir: filepath.Join(stateDir, "engine"),
-		// No kill switch the app can arm: Android's "Block connections without VPN" is the user's, and a request to arm refuses.
-		KillSwitch: killswitch.New(stateDir, ""),
+		Version:    version,
+		WorkDir:    filepath.Join(stateDir, "engine"),
+		KillSwitch: newKillSwitch(platform),
 		Network:    p,
 		NewEngine:  func(c config.Config) (supervisor.Engine, error) { return core.New(c, core.WithPlatform(p)) },
 	})

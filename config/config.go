@@ -67,9 +67,14 @@ type Config struct {
 	Stats bool `json:"stats,omitempty"`
 	// TLSFingerprint makes the TLS handshake of vless, vmess and trojan tunnels look like this browser's (one of
 	// TLSFingerprints). A tunnel whose options already choose a fingerprint keeps it. Empty: each tunnel's own.
-	TLSFingerprint string  `json:"tls_fingerprint,omitempty"`
-	DNS            DNS     `json:"dns,omitempty"`
-	Inbound        Inbound `json:"inbound,omitempty"`
+	TLSFingerprint string `json:"tls_fingerprint,omitempty"`
+	// TLSFragment splits the TLS handshake of vless, vmess and trojan tunnels into several TCP packets and TLSRecordFragment into
+	// several TLS records, so a filter that reads the server name from the first packet misses it. A tunnel whose options already set
+	// the key keeps its own. Both off: each tunnel's own.
+	TLSFragment       bool    `json:"tls_fragment,omitempty"`
+	TLSRecordFragment bool    `json:"tls_record_fragment,omitempty"`
+	DNS               DNS     `json:"dns,omitempty"`
+	Inbound           Inbound `json:"inbound,omitempty"`
 	// WorkDir is a directory the engine may write to (rule-set files, cache).
 	// It must be absolute and private to the app.
 	WorkDir string `json:"work_dir"`
@@ -370,8 +375,12 @@ func (i Inbound) validate() error {
 			return errors.New("the tun stack and MTU belong to tun mode")
 		}
 		ip := net.ParseIP(i.Listen)
-		if ip == nil || !ip.IsLoopback() {
-			return fmt.Errorf("proxy listen %q must be a loopback address", i.Listen)
+		if ip == nil {
+			return fmt.Errorf("proxy listen %q is not an IP address", i.Listen)
+		}
+		// Off the loopback only with credentials: a proxy open to the network is open to everyone on it.
+		if !ip.IsLoopback() && (i.User == "" || i.Pass == "") {
+			return fmt.Errorf("proxy listen %q is not a loopback address: it needs a user and a password", i.Listen)
 		}
 		if i.Port < 1 || i.Port > 65535 {
 			return fmt.Errorf("proxy port %d is out of range", i.Port)

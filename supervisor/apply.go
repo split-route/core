@@ -116,6 +116,7 @@ func (a *Supervisor) Apply(s api.Snapshot) error {
 	}
 	// Before the engine starts, so the VPN never comes up unprotected; a failure stops the apply. Off, or the
 	// VPN switched off, is the user's intent: that alone removes the rules (a crash never does).
+	a.ks.setProxy(s.Proxy != nil)
 	if !s.VPN {
 		a.ks.clear() // switched off by the person: a barrier a failed restart left must not outlive it
 	}
@@ -136,6 +137,7 @@ func (a *Supervisor) Apply(s api.Snapshot) error {
 	a.host.setBlockIPv6(s.BlockIPv6)
 	a.host.setStats(s.Stats)
 	a.host.setTLSFingerprint(s.TLSFingerprint)
+	a.host.setTLSFragment(s.TLSFragment, s.TLSRecordFragment)
 	var dns api.DNSSpec
 	if s.DNS != nil {
 		dns = *s.DNS
@@ -146,6 +148,7 @@ func (a *Supervisor) Apply(s api.Snapshot) error {
 		tun = *s.Tun
 	}
 	a.host.setTun(tun.Stack, tun.MTU)
+	a.host.setProxy(s.Proxy)
 	a.host.setVPN(s.VPN)
 	a.reconcile(s)
 	a.rememberRouting(s)

@@ -1163,3 +1163,74 @@ func TestNoServerDNSReachesTheEngine(t *testing.T) {
 		t.Error("the fingerprint ignores no_server_dns")
 	}
 }
+
+func TestApplyProxyReachesTheEngineAndIsValidated(t *testing.T) {
+	a, f := testApp(t)
+	s := api.Snapshot{VPN: true, Selected: "t1", Tunnels: []api.TunnelSpec{proxy("t1", "Alpha")}}
+	if err := a.Apply(s); err != nil {
+		t.Fatal(err)
+	}
+	if cfg := applied(t, a, f); cfg.Inbound.Mode == "proxy" {
+		t.Fatalf("no proxy asked for, and the engine got %+v", cfg.Inbound)
+	}
+	s.Proxy = &api.ProxySpec{Port: 7890, User: "u", Pass: "p"}
+	if err := a.Apply(s); err != nil {
+		t.Fatal(err)
+	}
+	if in := applied(t, a, f).Inbound; in.Mode != "proxy" || in.Listen != "127.0.0.1" || in.Port != 7890 || in.User != "u" || in.Pass != "p" || in.Stack != "" || in.MTU != 0 {
+		t.Fatalf("inbound %+v: want the loopback proxy with its credentials and no tun settings", in)
+	}
+	s.Proxy = &api.ProxySpec{Port: 7890, LAN: true, User: "u", Pass: "p"}
+	if err := a.Apply(s); err != nil {
+		t.Fatal(err)
+	}
+	if in := applied(t, a, f).Inbound; in.Listen != "0.0.0.0" {
+		t.Fatalf("a proxy shared with the network listens on every address: %+v", in)
+	}
+	s.Proxy = nil
+	if err := a.Apply(s); err != nil {
+		t.Fatal(err)
+	}
+	if in := applied(t, a, f).Inbound; in.Mode == "proxy" {
+		t.Fatalf("proxy off must bring the tun back: %+v", in)
+	}
+	for name, mod := range map[string]func(*api.Snapshot){
+		"a privileged port":              func(s *api.Snapshot) { s.Proxy = &api.ProxySpec{Port: 80} },
+		"port 0":                         func(s *api.Snapshot) { s.Proxy = &api.ProxySpec{} },
+		"port too big":                   func(s *api.Snapshot) { s.Proxy = &api.ProxySpec{Port: 70000} },
+		"a user with no password":        func(s *api.Snapshot) { s.Proxy = &api.ProxySpec{Port: 7890, User: "u"} },
+		"a password with no user":        func(s *api.Snapshot) { s.Proxy = &api.ProxySpec{Port: 7890, Pass: "hunter2xyz"} },
+		"open to the network, no logins": func(s *api.Snapshot) { s.Proxy = &api.ProxySpec{Port: 7890, LAN: true} },
+		"a colon in the user name":       func(s *api.Snapshot) { s.Proxy = &api.ProxySpec{Port: 7890, User: "a:b", Pass: "hunter2xyz"} },
+		"a control character":            func(s *api.Snapshot) { s.Proxy = &api.ProxySpec{Port: 7890, User: "u\n", Pass: "hunter2xyz"} },
+		"a password over 128 bytes":      func(s *api.Snapshot) { s.Proxy = &api.ProxySpec{Port: 7890, User: "u", Pass: strings.Repeat("p", 129)} },
+		"with the kill switch":           func(s *api.Snapshot) { s.Proxy = &api.ProxySpec{Port: 7890}; s.KillSwitch = true },
+	} {
+		bad := api.Snapshot{VPN: true, Selected: "t1", Tunnels: []api.TunnelSpec{proxy("t1", "Alpha")}}
+		mod(&bad)
+		err := a.Apply(bad)
+		if err == nil {
+			t.Errorf("%s was accepted", name)
+		} else if bad.Proxy != nil && bad.Proxy.Pass != "" && strings.Contains(err.Error(), bad.Proxy.Pass) {
+			t.Errorf("%s: the error repeats the password: %v", name, err)
+		}
+	}
+}
+
+func TestApplyTLSFragmentReachesTheEngine(t *testing.T) {
+	a, f := testApp(t)
+	s := api.Snapshot{VPN: true, Selected: "t1", Tunnels: []api.TunnelSpec{proxy("t1", "Alpha")}}
+	if err := a.Apply(s); err != nil {
+		t.Fatal(err)
+	}
+	if cfg := applied(t, a, f); cfg.TLSFragment || cfg.TLSRecordFragment {
+		t.Fatalf("off by default: %+v", cfg)
+	}
+	s.TLSFragment, s.TLSRecordFragment = true, true
+	if err := a.Apply(s); err != nil {
+		t.Fatal(err)
+	}
+	if cfg := applied(t, a, f); !cfg.TLSFragment || !cfg.TLSRecordFragment {
+		t.Fatalf("the engine did not get them: %+v", cfg)
+	}
+}

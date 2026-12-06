@@ -100,6 +100,7 @@ type host struct {
 	settle      time.Duration
 	testTimeout time.Duration
 	inbound     config.Inbound // zero: the tun; a test runs the proxy (a tun needs root)
+	proxy       config.Inbound // the snapshot's local proxy: Mode "proxy" when it asked for one, else zero
 	sysDNS      SystemDNS      // nil: the system's resolvers are left alone
 
 	mu        sync.Mutex
@@ -111,6 +112,8 @@ type host struct {
 	stats     bool            // count the bytes the engine carries (config.Config.Stats); a tracker is only attached as the engine starts
 	vpnSince  time.Time       // when the VPN switch was turned on; zero while it is off
 	tlsPrint  string          // config.Config.TLSFingerprint
+	tlsFrag   bool            // config.Config.TLSFragment
+	tlsRecord bool            // config.Config.TLSRecordFragment
 	dnsType   string          // config.DNS.Type: how the tunnels' resolver is asked
 	dnsServer string          // config.DNS.Remote
 	dnsPort   uint16          // config.DNS.Port
@@ -225,13 +228,39 @@ func (h *host) syncSystemDNSLocked() {
 	if h.sysDNS == nil {
 		return
 	}
-	if h.eng == nil || (h.inbound.Mode != "" && h.inbound.Mode != "tun") {
+	if in := h.inboundLocked(); h.eng == nil || (in.Mode != "" && in.Mode != "tun") {
 		h.sysDNS.Clear()
 		return
 	}
 	if err := h.sysDNS.Set(netip.MustParseAddr(config.TunDNSAddr)); err != nil {
 		log.Printf("system dns: %v", err)
 	}
+}
+
+// setProxy makes the engine listen as a local proxy instead of opening the tun (nil: the tun); a change restarts the engine.
+func (h *host) setProxy(p *api.ProxySpec) {
+	var in config.Inbound
+	if p != nil {
+		in = config.Inbound{Mode: "proxy", Listen: "127.0.0.1", Port: p.Port, User: p.User, Pass: p.Pass}
+		if p.LAN {
+			in.Listen = "0.0.0.0"
+		}
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.proxy == in {
+		return
+	}
+	h.proxy = in
+	h.scheduleLocked()
+}
+
+// inboundLocked is how traffic enters: the snapshot's local proxy when it asked for one, else what the host was built with.
+func (h *host) inboundLocked() config.Inbound {
+	if h.proxy.Mode == "proxy" {
+		return h.proxy
+	}
+	return h.inbound
 }
 
 // setTun chooses how the tun carries packets; a change restarts the engine.
@@ -329,6 +358,17 @@ func (h *host) setTLSFingerprint(fp string) {
 		return
 	}
 	h.tlsPrint = fp
+	h.scheduleLocked()
+}
+
+// setTLSFragment turns the TLS handshake's fragmentation on or off for TLS tunnels; a change restarts the engine.
+func (h *host) setTLSFragment(fragment, record bool) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.tlsFrag == fragment && h.tlsRecord == record {
+		return
+	}
+	h.tlsFrag, h.tlsRecord = fragment, record
 	h.scheduleLocked()
 }
 
@@ -609,6 +649,12 @@ func (h *host) applyLocked() {
 				continue
 			}
 		}
+		if in := h.inboundLocked(); in.Mode == "proxy" && isListenError(err) {
+			// The proxy could not listen (a port taken): that is the proxy's, not any server's. The servers stay, so changing the port
+			// brings them back without retrying each of them.
+			h.err = err.Error()
+			return
+		}
 		for _, w := range slices.Clone(h.wanted) {
 			h.failLocked(w.id, err.Error())
 		}
@@ -668,11 +714,11 @@ func (h *host) buildLocked() config.Config {
 	if bootstrap == "" {
 		bootstrap = defaultBootstrap
 	}
-	inbound := h.inbound
+	inbound := h.inboundLocked()
 	if inbound.Mode == "" || inbound.Mode == "tun" { // the stack and the MTU are the tun's
 		inbound.Stack, inbound.MTU = h.tunStack, h.tunMTU
 	}
-	cfg := config.Config{WorkDir: h.workDir, Default: h.selected, BlockQUIC: h.blockQUIC, BlockSTUN: h.blockSTUN, BlockIPv6: h.blockIPv6, Stats: h.stats, TLSFingerprint: h.tlsPrint, Inbound: inbound,
+	cfg := config.Config{WorkDir: h.workDir, Default: h.selected, BlockQUIC: h.blockQUIC, BlockSTUN: h.blockSTUN, BlockIPv6: h.blockIPv6, Stats: h.stats, TLSFingerprint: h.tlsPrint, TLSFragment: h.tlsFrag, TLSRecordFragment: h.tlsRecord, Inbound: inbound,
 		DNS: config.DNS{Bootstrap: bootstrap, Type: h.dnsType, Remote: h.dnsServer, Port: h.dnsPort, Path: h.dnsPath, FakeIP: h.fakeIP, FakeIPRange: h.fakeRange}, Log: config.Log{Level: "info"}}
 	byName := map[string]string{}
 	blocked := h.blockedLocked()
@@ -710,13 +756,21 @@ func (h *host) buildLocked() config.Config {
 	return cfg
 }
 
+// secretInLog finds what sing's proxy servers put in the error of a failed login: the attempted password, or the raw
+// Proxy-Authorization header. A client that has the right password and a wrong user name would show the real one in the log, which
+// the control API returns.
+var secretInLog = regexp.MustCompile(`(?i)(password=|Proxy-Authorization=).*`)
+
+// redactLog hides the credentials in an engine log line.
+func redactLog(s string) string { return secretInLog.ReplaceAllString(s, "${1}[hidden]") }
+
 // pump re-reads the engine when it reports something, and keeps its log lines.
 func (h *host) pump(e Engine) {
 	for ev := range e.Events() {
 		switch ev.Kind {
 		case status.EventLog:
 			h.mu.Lock()
-			h.logs = append(h.logs, ev.Message)
+			h.logs = append(h.logs, redactLog(ev.Message))
 			if len(h.logs) > logLines {
 				h.logs = append(h.logs[:0], h.logs[len(h.logs)-logLines:]...)
 			}
@@ -906,4 +960,10 @@ func testFailure(ctx context.Context, err error) api.TestResult {
 		return api.TestResult{Error: "Timeout"}
 	}
 	return api.TestResult{Error: "Failed", Detail: err.Error()}
+}
+
+// isListenError reports whether err is the engine failing to listen on its proxy inbound.
+func isListenError(err error) bool {
+	m := strings.ToLower(err.Error())
+	return strings.Contains(m, "address already in use") || strings.Contains(m, "proxy-in") || strings.Contains(m, "listen tcp") || strings.Contains(m, "permission denied")
 }

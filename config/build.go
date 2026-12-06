@@ -172,6 +172,7 @@ func Build(c Config) ([]byte, error) {
 		stls, _ := checkShadowTLS(t.Protocol, o)
 		delete(o, "shadowtls")
 		applyFingerprint(t.Protocol, o, c.TLSFingerprint)
+		applyFragment(t.Protocol, o, c.TLSFragment, c.TLSRecordFragment)
 		o["tag"] = TunnelTag(t.ID)
 		resolver := "local" // the server's own name must not need a tunnel
 		// An endpoint (OpenVPN, WireGuard) keeps the system resolver, except on Android: there it has no resolv.conf to read, and the
@@ -473,6 +474,30 @@ func matchRule(m *RouteMatch, setTag string) map[string]any {
 
 // fingerprintProtocols are the protocols whose TLS runs over TCP, where uTLS applies (QUIC protocols can't use it).
 var fingerprintProtocols = map[string]bool{"vless": true, "vmess": true, "trojan": true}
+
+// applyFragment turns TLS fragmentation on for a tunnel that uses TLS over TCP and set neither key itself. sing-box's Reality client
+// does not fragment, so on a Reality tunnel the keys do nothing.
+func applyFragment(protocol string, o map[string]any, fragment, record bool) {
+	if (!fragment && !record) || !fingerprintProtocols[protocol] {
+		return
+	}
+	tls, ok := o["tls"].(map[string]any)
+	if !ok || tls["enabled"] != true {
+		return
+	}
+	if _, own := tls["fragment"]; own {
+		return
+	}
+	if _, own := tls["record_fragment"]; own {
+		return
+	}
+	if fragment {
+		tls["fragment"] = true
+	}
+	if record {
+		tls["record_fragment"] = true
+	}
+}
 
 // applyFingerprint turns uTLS on with fp for a tunnel that uses TLS and chose no fingerprint of its own.
 func applyFingerprint(protocol string, o map[string]any, fp string) {

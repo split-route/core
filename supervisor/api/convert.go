@@ -26,7 +26,7 @@ func snapshotFromPB(p *pb.Snapshot) (Snapshot, error) {
 		VPN: p.GetVpn(), ListsOn: p.GetListsOn(), Selected: p.GetSelected(),
 		Final:     FinalSpec{Action: rules.Action(p.GetFinal().GetAction()), Tunnel: p.GetFinal().GetTunnel()},
 		BlockQUIC: p.GetBlockQuic(), BlockSTUN: p.GetBlockStun(), Stats: p.GetStats(), BlockIPv6: p.GetBlockIpv6(),
-		TLSFingerprint: p.GetTlsFingerprint(), Retry: p.GetRetry(), LoadAll: p.GetLoadAll(), Bootstrap: p.GetBootstrap(),
+		TLSFingerprint: p.GetTlsFingerprint(), TLSFragment: p.GetTlsFragment(), TLSRecordFragment: p.GetTlsRecordFragment(), Retry: p.GetRetry(), LoadAll: p.GetLoadAll(), Bootstrap: p.GetBootstrap(),
 		KillSwitch: p.GetKillSwitch(), KillSwitchLAN: p.GetKillSwitchLan(),
 		Tunnels: make([]TunnelSpec, 0, len(p.GetTunnels())), Lists: make([]ListSpec, 0, len(p.GetLists())),
 	}
@@ -35,6 +35,9 @@ func snapshotFromPB(p *pb.Snapshot) (Snapshot, error) {
 	}
 	if t := p.GetTun(); t != nil {
 		s.Tun = &TunSpec{Stack: t.GetStack(), MTU: int(t.GetMtu())}
+	}
+	if x := p.GetProxy(); x != nil {
+		s.Proxy = &ProxySpec{Port: int(x.GetPort()), LAN: x.GetLan(), User: x.GetUser(), Pass: x.GetPass()}
 	}
 	for _, t := range p.GetTunnels() {
 		s.Tunnels = append(s.Tunnels, TunnelSpec{

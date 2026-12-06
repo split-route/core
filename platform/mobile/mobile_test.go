@@ -21,6 +21,7 @@ func (fakePlatform) Protect(int32) error                       { return nil }
 func (fakePlatform) StartNetworkMonitor(NetworkListener) error { return nil }
 func (fakePlatform) StopNetworkMonitor() error                 { return nil }
 func (fakePlatform) Interfaces() (string, error)               { return "[]", nil }
+func (fakePlatform) SetKillSwitch(bool, string, string) error  { return nil }
 
 func TestStartServesTheOwnerOnAPrivateSocket(t *testing.T) {
 	// A unix socket's path is limited to about 100 bytes: t.TempDir is longer than that on macOS.

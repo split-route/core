@@ -370,3 +370,48 @@ func TestInstanceStartsWithATLSFingerprintAndSTUNBlock(t *testing.T) {
 		}
 	}
 }
+
+// sing-box must accept the fragment keys the engine adds for the global setting, on every protocol it is added to.
+func TestInstanceStartsWithTLSFragment(t *testing.T) {
+	const id = "b831381d-6324-4d53-ad4f-8cda48b30811"
+	for name, tun := range map[string]config.Tunnel{
+		"trojan": {ID: "n1", Name: "n", Protocol: "trojan", Options: []byte(`{"type":"trojan","server":"a.example.com","server_port":443,"password":"x","tls":{"enabled":true,"server_name":"a.example.com"}}`)},
+		"vless":  {ID: "n1", Name: "n", Protocol: "vless", Options: []byte(`{"type":"vless","server":"a.example.com","server_port":443,"uuid":"` + id + `","tls":{"enabled":true,"server_name":"a.example.com"}}`)},
+		"vmess":  {ID: "n1", Name: "n", Protocol: "vmess", Options: []byte(`{"type":"vmess","server":"a.example.com","server_port":443,"uuid":"` + id + `","security":"auto","tls":{"enabled":true,"server_name":"a.example.com"}}`)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e, err := New(config.Config{Tunnels: []config.Tunnel{tun}, WorkDir: shortDir(t), TLSFragment: true, TLSRecordFragment: true, TLSFingerprint: "chrome",
+				Inbound: config.Inbound{Mode: "proxy", Listen: "127.0.0.1", Port: freePort(t)}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := e.Start(); err != nil {
+				t.Fatalf("the engine refused the fragment keys: %v", err)
+			}
+			e.Stop()
+		})
+	}
+}
+
+// Every key the editor writes for the QUIC protocols, the dial options, ECH and the engine choice must be one the engine reads.
+func TestInstanceStartsWithTheEditorsExtraOptions(t *testing.T) {
+	tls := `"tls":{"enabled":true,"server_name":"a.example.com","engine":"go"}`
+	dial := `"reuse_addr":true,"udp_fragment":true`
+	quic := `"idle_timeout":"30s","keep_alive_period":"10s","stream_receive_window":"8 MB","connection_receive_window":"20 MB","max_concurrent_streams":100,"initial_packet_size":1252,"disable_path_mtu_discovery":true`
+	for name, tun := range map[string]config.Tunnel{
+		"hysteria2-gecko": {ID: "n1", Name: "n", Protocol: "hysteria2", Options: []byte(`{"type":"hysteria2","server":"a.example.com","server_port":443,"password":"x","obfs":{"type":"gecko","password":"y","min_packet_size":100,"max_packet_size":900},` + quic + `,` + dial + `,` + tls + `}`)},
+		"tuic":            {ID: "n1", Name: "n", Protocol: "tuic", Options: []byte(`{"type":"tuic","server":"a.example.com","server_port":443,"uuid":"b831381d-6324-4d53-ad4f-8cda48b30811","password":"x",` + quic + `,` + dial + `,` + tls + `}`)},
+		"hysteria":        {ID: "n1", Name: "n", Protocol: "hysteria", Options: []byte(`{"type":"hysteria","server":"a.example.com","server_port":443,"auth_str":"x","up_mbps":10,"down_mbps":10,` + quic + `,` + dial + `,` + tls + `}`)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e, err := New(config.Config{Tunnels: []config.Tunnel{tun}, WorkDir: shortDir(t), Inbound: config.Inbound{Mode: "proxy", Listen: "127.0.0.1", Port: freePort(t)}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := e.Start(); err != nil {
+				t.Fatalf("the engine refused a key the editor writes: %v", err)
+			}
+			e.Stop()
+		})
+	}
+}

@@ -171,3 +171,26 @@ func TestResolverNameIsLookedUpByTheBootstrapResolver(t *testing.T) {
 		t.Errorf("system bootstrap: %v", got[dnsSelectorTag])
 	}
 }
+
+func TestProxyInboundOffTheLoopbackNeedsCredentials(t *testing.T) {
+	ok := []Inbound{
+		{Mode: "proxy", Listen: "127.0.0.1", Port: 1080},
+		{Mode: "proxy", Listen: "0.0.0.0", Port: 1080, User: "u", Pass: "p"},
+		{Mode: "proxy", Listen: "::", Port: 1080, User: "u", Pass: "p"},
+	}
+	for _, in := range ok {
+		if err := in.validate(); err != nil {
+			t.Errorf("%+v: %v", in, err)
+		}
+	}
+	bad := []Inbound{
+		{Mode: "proxy", Listen: "0.0.0.0", Port: 1080},
+		{Mode: "proxy", Listen: "192.168.1.5", Port: 1080, User: "u"},
+		{Mode: "proxy", Listen: "example.com", Port: 1080, User: "u", Pass: "p"},
+	}
+	for _, in := range bad {
+		if err := in.validate(); err == nil {
+			t.Errorf("%+v was accepted", in)
+		}
+	}
+}

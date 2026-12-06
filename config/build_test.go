@@ -675,3 +675,61 @@ func TestBuildBlockIPv6(t *testing.T) {
 		t.Errorf("proxy mode must have no IPv6 rules: %v %v %v", a, r, d)
 	}
 }
+
+// Fragmentation goes onto TLS tunnels of the TCP protocols that set neither key, and nowhere else.
+func TestBuildTLSFragment(t *testing.T) {
+	tun := func(id, protocol, opts string) Tunnel {
+		return Tunnel{ID: id, Name: id, Protocol: protocol, Options: []byte(opts)}
+	}
+	c := baseConfig(t)
+	c.Inbound = Inbound{}
+	c.Tunnels = []Tunnel{
+		tun("plain", "vless", `{"type":"vless","server":"a.example.com","server_port":443,"uuid":"b831381d-6324-4d53-ad4f-8cda48b30811"}`),
+		tun("tls", "trojan", `{"type":"trojan","server":"a.example.com","server_port":443,"password":"x","tls":{"enabled":true}}`),
+		tun("own", "vmess", `{"type":"vmess","server":"a.example.com","server_port":443,"uuid":"b831381d-6324-4d53-ad4f-8cda48b30811","tls":{"enabled":true,"fragment":false}}`),
+		tun("ownrec", "vless", `{"type":"vless","server":"a.example.com","server_port":443,"uuid":"b831381d-6324-4d53-ad4f-8cda48b30811","tls":{"enabled":true,"record_fragment":true}}`),
+		tun("tlsoff", "vless", `{"type":"vless","server":"a.example.com","server_port":443,"uuid":"b831381d-6324-4d53-ad4f-8cda48b30811","tls":{"enabled":false}}`),
+		tun("quic", "hysteria2", `{"type":"hysteria2","server":"a.example.com","server_port":443,"password":"x","tls":{"enabled":true}}`),
+	}
+	c.Default = "tls"
+	tlsOf := func(fragment, record bool) map[string]map[string]any {
+		c.TLSFragment, c.TLSRecordFragment = fragment, record
+		b, err := Build(c)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out := map[string]map[string]any{}
+		for _, o := range parse(t, b)["outbounds"].([]any) {
+			m := o.(map[string]any)
+			if tls, ok := m["tls"].(map[string]any); ok {
+				out[m["tag"].(string)] = tls
+			}
+		}
+		return out
+	}
+	if got := tlsOf(false, false); got[TunnelTag("tls")]["fragment"] != nil || got[TunnelTag("tls")]["record_fragment"] != nil {
+		t.Errorf("with both off nothing is added: %v", got[TunnelTag("tls")])
+	}
+	got := tlsOf(true, false)
+	if got[TunnelTag("tls")]["fragment"] != true || got[TunnelTag("tls")]["record_fragment"] != nil {
+		t.Errorf("fragment only: %v", got[TunnelTag("tls")])
+	}
+	got = tlsOf(true, true)
+	if got[TunnelTag("tls")]["fragment"] != true || got[TunnelTag("tls")]["record_fragment"] != true {
+		t.Errorf("both: %v", got[TunnelTag("tls")])
+	}
+	if got[TunnelTag("own")]["fragment"] != false || got[TunnelTag("own")]["record_fragment"] != nil {
+		t.Errorf("a tunnel's own choice, even off, stays as it is: %v", got[TunnelTag("own")])
+	}
+	if got[TunnelTag("ownrec")]["record_fragment"] != true || got[TunnelTag("ownrec")]["fragment"] != nil {
+		t.Errorf("a tunnel that set one key keeps both as they are: %v", got[TunnelTag("ownrec")])
+	}
+	for _, id := range []string{"tlsoff", "quic"} {
+		if got[TunnelTag(id)]["fragment"] != nil && got[TunnelTag(id)]["fragment"] != false {
+			t.Errorf("%s must not get it: %v", id, got[TunnelTag(id)])
+		}
+		if tl := got[TunnelTag(id)]; tl != nil && (tl["fragment"] == true || tl["record_fragment"] == true) {
+			t.Errorf("%s must not get it: %v", id, tl)
+		}
+	}
+}

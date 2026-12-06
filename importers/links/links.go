@@ -287,7 +287,59 @@ func tlsOptions(q url.Values, defaultSecurity string) (opts map[string]any, inse
 	if fp != "" {
 		t["utls"] = map[string]any{"enabled": true, "fingerprint": fp}
 	}
+	if sec == "tls" {
+		ech, err := echOptions(q)
+		if err != nil {
+			return nil, false, err
+		}
+		if ech != nil {
+			t["ech"] = ech
+		}
+	}
 	return t, insecure, nil
+}
+
+// echOptions reads the Encrypted Client Hello a link asks for: `ech` or `echConfigList` (v2rayN, Xray), either a base64 ECHConfigList
+// (made into the PEM the engine reads) or "public.name+https://resolver/dns-query" (the engine looks the keys up itself, for that name:
+// the resolver address is the engine's to choose, so it is not taken from a link).
+func echOptions(q url.Values) (map[string]any, error) {
+	v := firstOf(q, "ech", "echConfigList", "ech_config")
+	if v == "" {
+		return nil, nil
+	}
+	if name, _, ok := strings.Cut(v, "+"); ok && strings.Contains(v, "://") {
+		if name == "" {
+			return map[string]any{"enabled": true}, nil
+		}
+		return map[string]any{"enabled": true, "query_server_name": name}, nil
+	}
+	raw, err := base64.StdEncoding.DecodeString(v)
+	if err != nil {
+		if raw, err = base64.RawStdEncoding.DecodeString(strings.TrimRight(v, "=")); err != nil {
+			if raw, err = base64.RawURLEncoding.DecodeString(strings.TrimRight(v, "=")); err != nil {
+				return nil, errors.New("the ECH setting of the link is neither a base64 ECH config nor name+resolver")
+			}
+		}
+	}
+	if len(raw) < 8 || len(raw) > 8192 {
+		return nil, errors.New("the ECH config of the link has an unusual size")
+	}
+	enc := base64.StdEncoding.EncodeToString(raw)
+	lines := []string{"-----BEGIN ECH CONFIGS-----"}
+	for len(enc) > 64 {
+		lines, enc = append(lines, enc[:64]), enc[64:]
+	}
+	lines = append(lines, enc, "-----END ECH CONFIGS-----")
+	return map[string]any{"enabled": true, "config": lines}, nil
+}
+
+func firstOf(q url.Values, keys ...string) string {
+	for _, k := range keys {
+		if v := q.Get(k); v != "" {
+			return v
+		}
+	}
+	return ""
 }
 
 func splitList(s string) []string {

@@ -1,8 +1,10 @@
 package links
 
 import (
+	"bytes"
 	"encoding/base64"
 	"encoding/json"
+	"net/url"
 	"reflect"
 	"strings"
 	"testing"
@@ -476,4 +478,29 @@ func TestSingBoxShadowTLSBecomesAServersOption(t *testing.T) {
 		}
 	}
 	// The imported options pass the core's checks (the importer must not make something CheckTunnel refuses): see core.
+}
+
+func TestLinkECH(t *testing.T) {
+	cfg := base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{7}, 70))
+	n, err := ParseLink("trojan://pw@example.com:443?security=tls&sni=example.com&ech=" + url.QueryEscape(cfg) + "#x")
+	if err != nil {
+		t.Fatal(err)
+	}
+	o := n.Options
+	ech := o["tls"].(map[string]any)["ech"].(map[string]any)
+	lines := ech["config"].([]string)
+	if ech["enabled"] != true || lines[0] != "-----BEGIN ECH CONFIGS-----" || lines[len(lines)-1] != "-----END ECH CONFIGS-----" {
+		t.Fatalf("ech = %v", ech)
+	}
+	n, err = ParseLink("trojan://pw@example.com:443?security=tls&echConfigList=" + url.QueryEscape("cloudflare-ech.com+https://1.1.1.1/dns-query") + "#x")
+	if err != nil {
+		t.Fatal(err)
+	}
+	o = n.Options
+	if e := o["tls"].(map[string]any)["ech"].(map[string]any); e["query_server_name"] != "cloudflare-ech.com" || e["config"] != nil {
+		t.Fatalf("ech = %v", e)
+	}
+	if _, err = ParseLink("trojan://pw@example.com:443?security=tls&ech=%25%25"); err == nil {
+		t.Fatal("a broken ECH value was accepted")
+	}
 }

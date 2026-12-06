@@ -72,6 +72,10 @@ type Snapshot struct {
 	// TLSFingerprint makes vless, vmess and trojan tunnels' TLS handshake look like this browser's (config.TLSFingerprints);
 	// a tunnel that chose one keeps it. Empty: each tunnel's own.
 	TLSFingerprint string `json:"tls_fingerprint,omitempty"`
+	// TLSFragment and TLSRecordFragment split the TLS handshake of vless, vmess and trojan tunnels into several TCP packets or TLS
+	// records (config.Config). API rev 30: an older service ignores them.
+	TLSFragment       bool `json:"tls_fragment,omitempty"`
+	TLSRecordFragment bool `json:"tls_record_fragment,omitempty"`
 	// Retry names tunnels that failed and may be tried again because the user
 	// asked: IDs, or "*" for all. A failed tunnel is never retried without it
 	// (retrying bad credentials locks accounts).
@@ -86,8 +90,10 @@ type Snapshot struct {
 	Bootstrap string `json:"bootstrap,omitempty"`
 	// DNS is how the tunnel's own lookups are made and Tun how the tun carries packets; nil is the default of each (UDP to
 	// 1.1.1.1, the system stack). API rev 24: a service older than that ignores both.
-	DNS           *DNSSpec     `json:"dns,omitempty"`
-	Tun           *TunSpec     `json:"tun,omitempty"`
+	DNS *DNSSpec `json:"dns,omitempty"`
+	Tun *TunSpec `json:"tun,omitempty"`
+	// Proxy runs a local SOCKS and HTTP proxy in place of the tun. API rev 29: a service older than that ignores it and runs the tun.
+	Proxy         *ProxySpec   `json:"proxy,omitempty"`
 	KillSwitch    bool         `json:"kill_switch,omitempty"`
 	KillSwitchLAN bool         `json:"kill_switch_lan,omitempty"`
 	Tunnels       []TunnelSpec `json:"tunnels"`
@@ -123,6 +129,19 @@ type TunSpec struct {
 	Stack string `json:"stack,omitempty"`
 	MTU   int    `json:"mtu,omitempty"`
 }
+
+// ProxySpec is the local proxy that replaces the tun: Port 1 to 65535; LAN listens on every address instead of the loopback one
+// (it needs User and Pass, so the network is never offered an open proxy). User and Pass go together (a loopback proxy may have
+// none). They travel in requests: never log or put them in an error.
+type ProxySpec struct {
+	Port int    `json:"port"`
+	LAN  bool   `json:"lan,omitempty"`
+	User string `json:"user,omitempty"`
+	Pass string `json:"pass,omitempty"`
+}
+
+// MaxProxyCredential is the longest user name or password of the local proxy, in bytes.
+const MaxProxyCredential = 128
 
 // TunnelSpec is one tunnel. An OpenVPN tunnel carries its profile text and the
 // daemon builds the engine's options from it; any other protocol carries the
@@ -226,6 +245,28 @@ func (s Snapshot) Validate() error {
 			return fmt.Errorf("tun mtu %d must be 0 or from 1280 to %d", t.MTU, config.MaxTunMTU)
 		}
 	}
+	if p := s.Proxy; p != nil {
+		if p.Port < 1024 || p.Port > 65535 {
+			return fmt.Errorf("proxy port %d must be from 1024 to 65535", p.Port)
+		}
+		if (p.User == "") != (p.Pass == "") {
+			return errors.New("proxy user and password go together")
+		}
+		if p.LAN && p.User == "" {
+			return errors.New("a proxy open to the network needs a user and a password")
+		}
+		if strings.Contains(p.User, ":") {
+			return errors.New("the proxy user name has no colon: HTTP logins split at the first one")
+		}
+		for _, c := range []string{p.User, p.Pass} {
+			if len(c) > MaxProxyCredential || strings.ContainsFunc(c, func(r rune) bool { return r < 0x20 || r == 0x7f }) {
+				return fmt.Errorf("proxy user and password are at most %d bytes with no control characters", MaxProxyCredential)
+			}
+		}
+		if s.KillSwitch {
+			return errors.New("the kill switch guards the tun: it is not available with the local proxy")
+		}
+	}
 	if len(s.Tunnels) > MaxTunnels {
 		return fmt.Errorf("%d tunnels; the limit is %d", len(s.Tunnels), MaxTunnels)
 	}
@@ -315,7 +356,7 @@ type ListCount struct {
 
 // APIRevision is bumped when the app needs something of the service that an older one would silently ignore (a new
 // snapshot field, say). The app compares it with the one it needs and says the service must be restarted.
-const APIRevision = 28 // 28: dns.port and dns.path, and dns.server may be a name (an older service accepts only an address on the protocol's own port); 27: dns.fake_ip and dns.fake_ip_range (fake addresses for names that resolve through a tunnel, off by default; an older service has none); 26: an OpenVPN tunnel asks the DNS resolvers its server pushes unless tunnels[].no_server_dns (an older service always uses the dns setting); 25: a tunnel can go through another (tunnels[].via) and a server's options can hold a shadowtls object (an older service would connect directly or refuse the key: the app sends neither to one); 24: dns (type and server of the tunnels' resolver) and tun (stack and MTU) in the snapshot (an older service ignores them); 23: rules can match the sniffed protocol, client and IP version (rules.protocol, client, ip_version: an older service would drop them and match everything else); 22: OpenConnect tunnels (options plus a sign-in in the spec, sent beside them and kept in memory); 21: more protocols (hysteria, socks, http, ssh, snell, WireGuard, and WireGuard files in parse_links), tcp_multi_path allowed; 20: stats has the current connection's totals (session); 19: stats can return the per-second speeds (since_speed); 18: stats is the traffic log by 5-minute bucket (since_bucket), not running counters; 17: stats and connected_since; 16: server_country (the country of each server, offline); 15: route_test and exit_ip, block IPv6; 14: block STUN and a default TLS fingerprint; 13: test methods (tcp, icmp, connect with a URL and a timeout); 12: rules and rule-set lists (check_rules, check_ruleset); 11: keyword, regexp, port, app and process list entries; 10: automatic bootstrap resolver; 9: block QUIC; 8: .srs lists (parse_entries data); 7: key password for an encrypted OpenVPN key; 6: final route; 5: bootstrap resolver; 4: kill switch (3: OpenVPN tunnels are tested by address)
+const APIRevision = 30 // 30: tls_fragment and tls_record_fragment (an older service ignores them and sends the handshake whole); 29: proxy (a local SOCKS and HTTP proxy in place of the tun; an older service ignores it and runs the tun); 28: dns.port and dns.path, and dns.server may be a name (an older service accepts only an address on the protocol's own port); 27: dns.fake_ip and dns.fake_ip_range (fake addresses for names that resolve through a tunnel, off by default; an older service has none); 26: an OpenVPN tunnel asks the DNS resolvers its server pushes unless tunnels[].no_server_dns (an older service always uses the dns setting); 25: a tunnel can go through another (tunnels[].via) and a server's options can hold a shadowtls object (an older service would connect directly or refuse the key: the app sends neither to one); 24: dns (type and server of the tunnels' resolver) and tun (stack and MTU) in the snapshot (an older service ignores them); 23: rules can match the sniffed protocol, client and IP version (rules.protocol, client, ip_version: an older service would drop them and match everything else); 22: OpenConnect tunnels (options plus a sign-in in the spec, sent beside them and kept in memory); 21: more protocols (hysteria, socks, http, ssh, snell, WireGuard, and WireGuard files in parse_links), tcp_multi_path allowed; 20: stats has the current connection's totals (session); 19: stats can return the per-second speeds (since_speed); 18: stats is the traffic log by 5-minute bucket (since_bucket), not running counters; 17: stats and connected_since; 16: server_country (the country of each server, offline); 15: route_test and exit_ip, block IPv6; 14: block STUN and a default TLS fingerprint; 13: test methods (tcp, icmp, connect with a URL and a timeout); 12: rules and rule-set lists (check_rules, check_ruleset); 11: keyword, regexp, port, app and process list entries; 10: automatic bootstrap resolver; 9: block QUIC; 8: .srs lists (parse_entries data); 7: key password for an encrypted OpenVPN key; 6: final route; 5: bootstrap resolver; 4: kill switch (3: OpenVPN tunnels are tested by address)
 
 // Status is what the control socket returns for `status`.
 type Status struct {

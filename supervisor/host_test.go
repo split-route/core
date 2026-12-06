@@ -552,3 +552,39 @@ func TestHostNeverTouchesTheSystemInProxyMode(t *testing.T) {
 		}
 	}
 }
+
+// A proxy that can not listen (a port taken) is the proxy's failure: the servers stay, so a new port brings them back without a retry
+// of each.
+func TestProxyListenFailureKeepsTheTunnels(t *testing.T) {
+	h, f := testHost(t)
+	f.startErr = func(c config.Config) error {
+		if c.Inbound.Mode == "proxy" && c.Inbound.Port == 7890 {
+			return errors.New("initialize inbound[0]: listen tcp 127.0.0.1:7890: bind: address already in use")
+		}
+		return nil
+	}
+	h.connect("t1", "Office", opts("a", "pa"))
+	h.setProxy(&api.ProxySpec{Port: 7890})
+	h.applyNow()
+	if v := h.snapshot("t1"); v.state == api.Failed {
+		t.Fatalf("the server was failed for the proxy's port: %+v", v)
+	}
+	h.setProxy(&api.ProxySpec{Port: 7891})
+	h.applyNow()
+	if f.latest().last().Inbound.Port != 7891 || len(f.latest().last().Tunnels) != 1 {
+		t.Fatalf("the new port did not bring the server back: %+v", f.latest().last())
+	}
+}
+
+func TestEngineLogsHideCredentials(t *testing.T) {
+	for in, want := range map[string]string{
+		"inbound/mixed[proxy-in]: http: authentication failed, username=alice, password=hunter2 and more": "inbound/mixed[proxy-in]: http: authentication failed, username=alice, password=[hidden]",
+		"http: authentication failed, Proxy-Authorization=Basic YWxpY2U6aHVudGVyMg==":                     "http: authentication failed, Proxy-Authorization=[hidden]",
+		"socks5: authentication failed, username=a, PASSWORD=x":                                           "socks5: authentication failed, username=a, PASSWORD=[hidden]",
+		"dial tcp 1.2.3.4:443: i/o timeout":                                                               "dial tcp 1.2.3.4:443: i/o timeout",
+	} {
+		if got := redactLog(in); got != want {
+			t.Errorf("redactLog(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
