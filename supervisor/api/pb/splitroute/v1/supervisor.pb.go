@@ -347,6 +347,10 @@ type DnsSpec struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Type          string                 `protobuf:"bytes,1,opt,name=type,proto3" json:"type,omitempty"`
 	Server        string                 `protobuf:"bytes,2,opt,name=server,proto3" json:"server,omitempty"`
+	FakeIpRange   string                 `protobuf:"bytes,3,opt,name=fake_ip_range,json=fakeIpRange,proto3" json:"fake_ip_range,omitempty"` // the IPv4 range of fake addresses; empty is 198.18.0.0/15
+	FakeIp        bool                   `protobuf:"varint,4,opt,name=fake_ip,json=fakeIp,proto3" json:"fake_ip,omitempty"`                 // answer names that resolve through a tunnel with fake addresses (tun mode; off by default)
+	Port          uint32                 `protobuf:"varint,5,opt,name=port,proto3" json:"port,omitempty"`                                   // the resolver's port; 0 is the protocol's own
+	Path          string                 `protobuf:"bytes,6,opt,name=path,proto3" json:"path,omitempty"`                                    // the DoH path; empty is /dns-query
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -391,6 +395,34 @@ func (x *DnsSpec) GetType() string {
 func (x *DnsSpec) GetServer() string {
 	if x != nil {
 		return x.Server
+	}
+	return ""
+}
+
+func (x *DnsSpec) GetFakeIpRange() string {
+	if x != nil {
+		return x.FakeIpRange
+	}
+	return ""
+}
+
+func (x *DnsSpec) GetFakeIp() bool {
+	if x != nil {
+		return x.FakeIp
+	}
+	return false
+}
+
+func (x *DnsSpec) GetPort() uint32 {
+	if x != nil {
+		return x.Port
+	}
+	return 0
+}
+
+func (x *DnsSpec) GetPath() string {
+	if x != nil {
+		return x.Path
 	}
 	return ""
 }
@@ -459,6 +491,7 @@ type TunnelSpec struct {
 	Password      string                 `protobuf:"bytes,8,opt,name=password,proto3" json:"password,omitempty"`
 	Via           string                 `protobuf:"bytes,9,opt,name=via,proto3" json:"via,omitempty"`
 	KeyPassword   string                 `protobuf:"bytes,10,opt,name=key_password,json=keyPassword,proto3" json:"key_password,omitempty"`
+	NoServerDns   bool                   `protobuf:"varint,11,opt,name=no_server_dns,json=noServerDns,proto3" json:"no_server_dns,omitempty"` // an OpenVPN tunnel ignores the resolvers its server pushes and uses the dns setting (still inside the tunnel)
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -561,6 +594,13 @@ func (x *TunnelSpec) GetKeyPassword() string {
 		return x.KeyPassword
 	}
 	return ""
+}
+
+func (x *TunnelSpec) GetNoServerDns() bool {
+	if x != nil {
+		return x.NoServerDns
+	}
+	return false
 }
 
 type ListSpec struct {
@@ -3363,13 +3403,17 @@ const file_splitroute_v1_supervisor_proto_rawDesc = "" +
 	"\x05lists\x18\x12 \x03(\v2\x17.splitroute.v1.ListSpecR\x05lists\";\n" +
 	"\tFinalSpec\x12\x16\n" +
 	"\x06action\x18\x01 \x01(\tR\x06action\x12\x16\n" +
-	"\x06tunnel\x18\x02 \x01(\tR\x06tunnel\"5\n" +
+	"\x06tunnel\x18\x02 \x01(\tR\x06tunnel\"\x9a\x01\n" +
 	"\aDnsSpec\x12\x12\n" +
 	"\x04type\x18\x01 \x01(\tR\x04type\x12\x16\n" +
-	"\x06server\x18\x02 \x01(\tR\x06server\"1\n" +
+	"\x06server\x18\x02 \x01(\tR\x06server\x12\"\n" +
+	"\rfake_ip_range\x18\x03 \x01(\tR\vfakeIpRange\x12\x17\n" +
+	"\afake_ip\x18\x04 \x01(\bR\x06fakeIp\x12\x12\n" +
+	"\x04port\x18\x05 \x01(\rR\x04port\x12\x12\n" +
+	"\x04path\x18\x06 \x01(\tR\x04path\"1\n" +
 	"\aTunSpec\x12\x14\n" +
 	"\x05stack\x18\x01 \x01(\tR\x05stack\x12\x10\n" +
-	"\x03mtu\x18\x02 \x01(\x05R\x03mtu\"\x8c\x02\n" +
+	"\x03mtu\x18\x02 \x01(\x05R\x03mtu\"\xb0\x02\n" +
 	"\n" +
 	"TunnelSpec\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x12\n" +
@@ -3383,7 +3427,8 @@ const file_splitroute_v1_supervisor_proto_rawDesc = "" +
 	"\bpassword\x18\b \x01(\tR\bpassword\x12\x10\n" +
 	"\x03via\x18\t \x01(\tR\x03via\x12!\n" +
 	"\fkey_password\x18\n" +
-	" \x01(\tR\vkeyPassword\"\xd7\x01\n" +
+	" \x01(\tR\vkeyPassword\x12\"\n" +
+	"\rno_server_dns\x18\v \x01(\bR\vnoServerDns\"\xd7\x01\n" +
 	"\bListSpec\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12\x16\n" +
 	"\x06action\x18\x02 \x01(\tR\x06action\x12\x16\n" +

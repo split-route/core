@@ -5,8 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"maps"
 	"net"
+	"net/netip"
 	"os"
 	"regexp"
 	"slices"
@@ -54,12 +56,13 @@ type hostList struct {
 // the credentials; they live here, in memory, for as long as the tunnel is
 // wanted: every reload rebuilds all the options and nothing else holds them.
 type wantedTunnel struct {
-	id, name string
-	protocol string // the core's protocol name
-	options  json.RawMessage
-	sig      string // fingerprint of what the options were built from; Apply skips a tunnel that still matches
-	via      string // the tunnel this one connects to its own server through (config.Tunnel.Via), "" for none
-	viaName  string // its name, for the message when it isn't available
+	id, name    string
+	protocol    string // the core's protocol name
+	options     json.RawMessage
+	sig         string // fingerprint of what the options were built from; Apply skips a tunnel that still matches
+	via         string // the tunnel this one connects to its own server through (config.Tunnel.Via), "" for none
+	viaName     string // its name, for the message when it isn't available
+	noServerDNS bool   // config.Tunnel.NoServerDNS
 }
 
 // view is what the API shows for a tunnel.
@@ -97,6 +100,7 @@ type host struct {
 	settle      time.Duration
 	testTimeout time.Duration
 	inbound     config.Inbound // zero: the tun; a test runs the proxy (a tun needs root)
+	sysDNS      SystemDNS      // nil: the system's resolvers are left alone
 
 	mu        sync.Mutex
 	vpnOn     bool
@@ -109,6 +113,10 @@ type host struct {
 	tlsPrint  string          // config.Config.TLSFingerprint
 	dnsType   string          // config.DNS.Type: how the tunnels' resolver is asked
 	dnsServer string          // config.DNS.Remote
+	dnsPort   uint16          // config.DNS.Port
+	dnsPath   string          // config.DNS.Path
+	fakeIP    bool            // config.DNS.FakeIP; a change restarts the engine
+	fakeRange string          // config.DNS.FakeIPRange
 	tunStack  string          // config.Inbound.Stack (tun mode)
 	tunMTU    int             // config.Inbound.MTU (tun mode)
 	final     api.FinalSpec   // where traffic no list matches goes; the tunnel is named, like a list's
@@ -134,8 +142,8 @@ const (
 	logLines   = 500
 )
 
-func newHost(workDir string, f engineFactory) *host {
-	return &host{newEngine: f, workDir: workDir, settle: hostSettle, testTimeout: hostTestTimeout, waiting: map[string]string{}, views: map[string]*view{}}
+func newHost(workDir string, f engineFactory, sys SystemDNS) *host {
+	return &host{newEngine: f, sysDNS: sys, workDir: workDir, settle: hostSettle, testTimeout: hostTestTimeout, waiting: map[string]string{}, views: map[string]*view{}}
 }
 
 // tunnelID is the core ID for a stored tunnel.
@@ -200,15 +208,30 @@ func (h *host) setBootstrap(b string) {
 	h.scheduleLocked()
 }
 
-// setDNS chooses the resolver the tunnels use; a change restarts the engine.
-func (h *host) setDNS(typ, server string) {
+// setDNS chooses the resolver the tunnels use; a change is swapped in the running engine (a restart only when the engine is down).
+func (h *host) setDNS(typ, server string, port uint16, path string, fakeIP bool, fakeRange string) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if h.dnsType == typ && h.dnsServer == server {
+	if h.dnsType == typ && h.dnsServer == server && h.dnsPort == port && h.dnsPath == path && h.fakeIP == fakeIP && h.fakeRange == fakeRange {
 		return
 	}
-	h.dnsType, h.dnsServer = typ, server
+	h.dnsType, h.dnsServer, h.dnsPort, h.dnsPath, h.fakeIP, h.fakeRange = typ, server, port, path, fakeIP, fakeRange
 	h.scheduleLocked()
+}
+
+// syncSystemDNSLocked points the system's resolver at the tun, or puts it back: only while the engine runs in tun mode and the
+// setting is on. A failure is logged and leaves the engine's DNS hijack alone to answer; it never stops the VPN.
+func (h *host) syncSystemDNSLocked() {
+	if h.sysDNS == nil {
+		return
+	}
+	if h.eng == nil || (h.inbound.Mode != "" && h.inbound.Mode != "tun") {
+		h.sysDNS.Clear()
+		return
+	}
+	if err := h.sysDNS.Set(netip.MustParseAddr(config.TunDNSAddr)); err != nil {
+		log.Printf("system dns: %v", err)
+	}
 }
 
 // setTun chooses how the tun carries packets; a change restarts the engine.
@@ -377,11 +400,11 @@ func (h *host) connectProtocol(id, name, protocol string, options json.RawMessag
 
 // connectSig is connectProtocol for a tunnel Apply built from a fingerprinted source.
 func (h *host) connectSig(id, name, protocol string, options json.RawMessage, sig string) {
-	h.connectChain(id, name, protocol, options, sig, "", "")
+	h.connectChain(id, name, protocol, options, sig, "", "", false)
 }
 
 // connectChain is connectSig for a tunnel that goes through another (via, by ID, and its name for messages).
-func (h *host) connectChain(id, name, protocol string, options json.RawMessage, sig, via, viaName string) {
+func (h *host) connectChain(id, name, protocol string, options json.RawMessage, sig, via, viaName string, noServerDNS bool) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	delete(h.waiting, id)
@@ -389,9 +412,9 @@ func (h *host) connectChain(id, name, protocol string, options json.RawMessage, 
 	*v = view{state: api.Connecting}
 	if i := h.wantedIndex(id); i >= 0 {
 		w := h.wanted[i]
-		w.options, w.name, w.protocol, w.sig, w.via, w.viaName = options, name, protocol, sig, via, viaName
+		w.options, w.name, w.protocol, w.sig, w.via, w.viaName, w.noServerDNS = options, name, protocol, sig, via, viaName, noServerDNS
 	} else {
-		h.wanted = append(h.wanted, &wantedTunnel{id: id, name: name, protocol: protocol, options: options, sig: sig, via: via, viaName: viaName})
+		h.wanted = append(h.wanted, &wantedTunnel{id: id, name: name, protocol: protocol, options: options, sig: sig, via: via, viaName: viaName, noServerDNS: noServerDNS})
 	}
 	h.scheduleLocked()
 }
@@ -576,6 +599,7 @@ func (h *host) applyLocked() {
 		err := h.runLocked(h.buildLocked())
 		if err == nil {
 			h.err = ""
+			h.syncSystemDNSLocked()
 			return
 		}
 		h.discardLocked() // a failed (re)start leaves the engine stopped
@@ -621,6 +645,9 @@ func (h *host) failLocked(id, msg string) {
 }
 
 func (h *host) discardLocked() {
+	if h.sysDNS != nil {
+		h.sysDNS.Clear() // before the tun goes away: nothing may ask an address nothing answers
+	}
 	if h.eng != nil {
 		h.eng.Close()
 		h.eng = nil
@@ -646,14 +673,14 @@ func (h *host) buildLocked() config.Config {
 		inbound.Stack, inbound.MTU = h.tunStack, h.tunMTU
 	}
 	cfg := config.Config{WorkDir: h.workDir, Default: h.selected, BlockQUIC: h.blockQUIC, BlockSTUN: h.blockSTUN, BlockIPv6: h.blockIPv6, Stats: h.stats, TLSFingerprint: h.tlsPrint, Inbound: inbound,
-		DNS: config.DNS{Bootstrap: bootstrap, Type: h.dnsType, Remote: h.dnsServer}, Log: config.Log{Level: "info"}}
+		DNS: config.DNS{Bootstrap: bootstrap, Type: h.dnsType, Remote: h.dnsServer, Port: h.dnsPort, Path: h.dnsPath, FakeIP: h.fakeIP, FakeIPRange: h.fakeRange}, Log: config.Log{Level: "info"}}
 	byName := map[string]string{}
 	blocked := h.blockedLocked()
 	for _, w := range h.wanted {
 		if _, held := blocked[w.id]; held {
 			continue // waits for its hop; lists and the default route that name it are blocked below, like any tunnel that isn't connected
 		}
-		cfg.Tunnels = append(cfg.Tunnels, config.Tunnel{ID: w.id, Name: w.name, Protocol: w.protocol, Options: w.options, Via: w.via})
+		cfg.Tunnels = append(cfg.Tunnels, config.Tunnel{ID: w.id, Name: w.name, Protocol: w.protocol, Options: w.options, Via: w.via, NoServerDNS: w.noServerDNS})
 		byName[strings.ToLower(w.name)] = w.id
 	}
 	h.warns = nil

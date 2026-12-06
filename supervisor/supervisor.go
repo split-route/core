@@ -39,6 +39,17 @@ type KillSwitch interface {
 	Status() (armed bool, err string)
 }
 
+// SystemDNS points the system's resolver at the engine's tun, so lookups the system makes enter it. Optional: nil leaves the
+// system's resolvers alone and the engine's DNS hijack answers what enters the tun.
+type SystemDNS interface {
+	// Set makes addr the system's resolver; the same address again is a no-op.
+	Set(addr netip.Addr) error
+	// Clear removes it. It always runs the removal, so it also cleans up what an earlier run left.
+	Clear()
+	// Restore removes what a crash left behind. It runs first at start.
+	Restore()
+}
+
 // Network binds sockets to the physical interface, so a probe measures the
 // network and not the tunnel (or loops back into it) while the engine's tun is up.
 type Network interface {
@@ -57,6 +68,8 @@ type Config struct {
 	// KillSwitch and Network are required: a missing one is a bug in the platform wiring, never "nothing to do".
 	KillSwitch KillSwitch
 	Network    Network
+	// SystemDNS is optional (see SystemDNS).
+	SystemDNS SystemDNS
 	// NewEngine builds the engine. Nil is the core's.
 	NewEngine func(config.Config) (Engine, error)
 	// Cleanup runs once at start, after the kill switch is restored: it removes what earlier versions left behind. Optional.
@@ -67,7 +80,7 @@ type Supervisor struct {
 	version string
 	host    *host
 	boot    *bootstrapPicker // which resolver finds proxy servers' names
-	ks      KillSwitch
+	ks      *killGuard       // the platform kill switch, with the restart barrier
 	net     Network
 	cleanup func()
 	traffic *trafficLog // what the engine carried, by time (see trafficlog.go)
@@ -97,13 +110,22 @@ func New(c Config) (*Supervisor, error) {
 	}
 	var b [8]byte
 	_, _ = rand.Read(b[:])
+	kg := newKillGuard(c.KillSwitch)
+	inner := f
+	f = func(cfg config.Config) (Engine, error) {
+		e, err := inner(cfg)
+		if g, ok := e.(restartGuarded); err == nil && ok {
+			g.SetRestartGuard(kg.hold, kg.release)
+		}
+		return e, err
+	}
 	return &Supervisor{
 		version: c.Version,
 		bootID:  hex.EncodeToString(b[:]),
-		ks:      c.KillSwitch,
+		ks:      kg,
 		net:     c.Network,
 		cleanup: c.Cleanup,
-		host:    newHost(c.WorkDir, f),
+		host:    newHost(c.WorkDir, f, c.SystemDNS),
 		boot:    newBootstrapPicker(),
 		traffic: newTrafficLog(),
 	}, nil
@@ -154,6 +176,9 @@ func (a *Supervisor) Run(ctx context.Context) error {
 	defer a.host.close() // the engine's tun goes away with the supervisor
 	go a.recordTraffic(ctx)
 	a.ks.Restore()
+	if a.host.sysDNS != nil {
+		a.host.sysDNS.Restore()
+	}
 	if a.cleanup != nil {
 		a.cleanup()
 	}

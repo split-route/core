@@ -29,7 +29,7 @@ func TestResolverAddressVectors(t *testing.T) {
 	}
 	// What the app refuses the service refuses too (it may be stricter, never the reverse).
 	for _, bad := range []string{
-		"", "dns.example.com", "1.1.1.1:53", "[::1]:53", "01.1.1.1", "1.1.1", "256.1.1.1", "fe80::1%en0", "fe80::1", "::ffff:1.2.3.4",
+		"", "dns.example.com:853", "DNS.example.com", "dns", "1.1.1.1:53", "[::1]:53", "01.1.1.1", "1.1.1", "256.1.1.1", "fe80::1%en0", "fe80::1", "::ffff:1.2.3.4",
 		"1.2.3.4/32", "https://1.1.1.1", "0.0.0.0", "::", "::1", "127.0.0.1", "224.0.0.251", "255.255.255.255", "169.254.1.1", "ff02::1", " 1.1.1.1",
 	} {
 		if bad == "" {

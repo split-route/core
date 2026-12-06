@@ -12,6 +12,7 @@ import (
 	"github.com/split-route/core/platform/killswitch"
 	"github.com/split-route/core/platform/legacy"
 	"github.com/split-route/core/platform/netbind"
+	"github.com/split-route/core/platform/sysdns"
 	"github.com/split-route/core/supervisor"
 	"github.com/split-route/core/supervisor/api"
 )
@@ -32,6 +33,7 @@ func newApp(stateDir string, f func(config.Config) (supervisor.Engine, error)) (
 		WorkDir:    filepath.Join(stateDir, "engine"),
 		KillSwitch: killswitch.New(stateDir, killswitch.Anchor(name)),
 		Network:    netbind.Network{},
+		SystemDNS:  sysdns.New(),
 		NewEngine:  f,
 		Cleanup:    a.old.Cleanup,
 	})

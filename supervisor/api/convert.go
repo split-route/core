@@ -31,7 +31,7 @@ func snapshotFromPB(p *pb.Snapshot) (Snapshot, error) {
 		Tunnels: make([]TunnelSpec, 0, len(p.GetTunnels())), Lists: make([]ListSpec, 0, len(p.GetLists())),
 	}
 	if d := p.GetDns(); d != nil {
-		s.DNS = &DNSSpec{Type: d.GetType(), Server: d.GetServer()}
+		s.DNS = &DNSSpec{Type: d.GetType(), Server: d.GetServer(), FakeIP: d.GetFakeIp(), FakeIPRange: d.GetFakeIpRange(), Port: int(d.GetPort()), Path: d.GetPath()}
 	}
 	if t := p.GetTun(); t != nil {
 		s.Tun = &TunSpec{Stack: t.GetStack(), MTU: int(t.GetMtu())}
@@ -39,7 +39,7 @@ func snapshotFromPB(p *pb.Snapshot) (Snapshot, error) {
 	for _, t := range p.GetTunnels() {
 		s.Tunnels = append(s.Tunnels, TunnelSpec{
 			ID: t.GetId(), Name: t.GetName(), Protocol: t.GetProtocol(), Profile: t.GetProfile(), Options: t.GetOptions(),
-			NeedsAuth: t.GetNeedsAuth(), Username: t.GetUsername(), Password: t.GetPassword(), Via: t.GetVia(), KeyPassword: t.GetKeyPassword(),
+			NeedsAuth: t.GetNeedsAuth(), Username: t.GetUsername(), Password: t.GetPassword(), Via: t.GetVia(), KeyPassword: t.GetKeyPassword(), NoServerDNS: t.GetNoServerDns(),
 		})
 	}
 	for _, l := range p.GetLists() {

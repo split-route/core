@@ -74,6 +74,10 @@ message FinalSpec {
 message DnsSpec {
   string type = 1;
   string server = 2;
+  string fake_ip_range = 3; // the IPv4 range of fake addresses; empty is 198.18.0.0/15
+  bool fake_ip = 4; // answer names that resolve through a tunnel with fake addresses (tun mode; off by default)
+  uint32 port = 5; // the resolver's port; 0 is the protocol's own
+  string path = 6; // the DoH path; empty is /dns-query
 }
 
 message TunSpec {
@@ -92,6 +96,7 @@ message TunnelSpec {
   string password = 8;
   string via = 9;
   string key_password = 10;
+  bool no_server_dns = 11; // an OpenVPN tunnel ignores the resolvers its server pushes and uses the dns setting (still inside the tunnel)
 }
 
 message ListSpec {

@@ -22,7 +22,6 @@ import (
 	"time"
 
 	box "github.com/sagernet/sing-box"
-	"github.com/sagernet/sing-box/include"
 	"github.com/sagernet/sing-box/option"
 	singjson "github.com/sagernet/sing/common/json"
 
@@ -476,6 +475,8 @@ func TestBuiltTunConfigIsAcceptedBySingBox(t *testing.T) {
 		"dns https":                    {DNS: config.DNS{Type: "https", Remote: "8.8.8.8"}},
 		"dns quic":                     {DNS: config.DNS{Type: "quic", Remote: "2606:4700:4700::1111"}},
 		"dns https for a named tunnel": {DNS: config.DNS{Type: "https"}, Lists: []config.List{{ID: "w", Name: "W", Action: rules.Tunnel, Tunnel: "n1", Match: &config.RouteMatch{Protocol: []string{"tls"}}}}},
+		"custom fake ip range":         {DNS: config.DNS{FakeIP: true, FakeIPRange: "100.64.0.0/16"}, BlockIPv6: true},
+		"fake ip default range":        {DNS: config.DNS{FakeIP: true}},
 		"gvisor stack":                 {Inbound: config.Inbound{Stack: "gvisor", MTU: 1500}},
 		"mixed stack":                  {Inbound: config.Inbound{Stack: "mixed"}},
 		"smallest mtu":                 {Inbound: config.Inbound{MTU: 1280}},
@@ -488,7 +489,7 @@ func TestBuiltTunConfigIsAcceptedBySingBox(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			ctx := include.Context(context.Background())
+			ctx, _ := newContext(config.DNS{})
 			var opts option.Options
 			if err := singjson.UnmarshalContext(ctx, built, &opts); err != nil {
 				t.Fatalf("sing-box can't read the config: %v", err)
@@ -512,7 +513,7 @@ func TestSingBoxAcceptanceTestCatchesABadRule(t *testing.T) {
 	if bad == string(built) {
 		t.Fatal("the config has no predefined rule to break")
 	}
-	ctx := include.Context(context.Background())
+	ctx, _ := newContext(config.DNS{})
 	var opts option.Options
 	if err := singjson.UnmarshalContext(ctx, []byte(bad), &opts); err == nil {
 		inst, err := box.New(box.Options{Context: ctx, Options: opts})

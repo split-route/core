@@ -52,6 +52,8 @@ func ruleOrder(cfg map[string]any) []string {
 	for _, r := range cfg["route"].(map[string]any)["rules"].([]any) {
 		m := r.(map[string]any)
 		switch {
+		case m["clash_mode"] != nil:
+			order = append(order, "mode:"+strings.TrimRight(m["clash_mode"].(string), "~"))
 		case m["action"] == "sniff", m["action"] == "hijack-dns":
 			order = append(order, m["action"].(string))
 		case m["ip_is_private"] == true:
@@ -70,6 +72,48 @@ func ruleOrder(cfg map[string]any) []string {
 	return order
 }
 
+// dnsRuleOrder describes each DNS rule as "list:action>server" ("*" for a rule with no list).
+func dnsRuleOrder(dns map[string]any) []string {
+	var out []string
+	for _, r := range dns["rules"].([]any) {
+		m := r.(map[string]any)
+		list := "*"
+		if rs, ok := m["rule_set"].([]any); ok {
+			list = rs[0].(string)
+		}
+		if mode, ok := m["clash_mode"].(string); ok {
+			list = "mode:" + strings.TrimRight(mode, "~")
+		}
+		s := list + ":" + m["action"].(string)
+		if srv, ok := m["server"].(string); ok {
+			s += ">" + srv
+		}
+		out = append(out, s)
+	}
+	return out
+}
+
+// An OpenVPN tunnel that ignores its server's DNS gets only the settings' resolver, through the tunnel.
+func TestBuildNoServerDNS(t *testing.T) {
+	c := baseConfig(t)
+	c.Inbound = Inbound{}
+	c.Lists = []List{{ID: "social", Name: "Social", Action: rules.Tunnel, Tunnel: "home"}}
+	c.Tunnels[0].NoServerDNS, c.Tunnels[1].NoServerDNS = true, true
+	b, err := Build(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dns := parse(t, b)["dns"].(map[string]any)
+	if got, want := dnsRuleOrder(dns), []string{"social-dns:route>dns-t-home", "mode:direct:route>local", "mode:f:office:route>dns-t-office", "mode:f:home:route>dns-t-home"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("dns rules = %v, want %v", got, want)
+	}
+	for _, d := range dns["servers"].([]any) {
+		if d.(map[string]any)["type"] == "openvpn" {
+			t.Errorf("a pushed DNS server is declared: %v", d)
+		}
+	}
+}
+
 func TestBuildRouting(t *testing.T) {
 	c := baseConfig(t)
 	c.Inbound = Inbound{} // tun
@@ -84,7 +128,8 @@ func TestBuildRouting(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg := parse(t, b)
-	want := []string{"sniff", "hijack-dns", "private", "reject:ads", "route>direct:ir-cidr", "route>t-home:social", "route>selected:work"}
+	want := []string{"sniff", "hijack-dns", "private", "reject:ads", "route>direct:ir-cidr", "route>t-home:social", "route>selected:work",
+		"mode:direct", "mode:block", "mode:neutral", "mode:f:office", "mode:f:home"}
 	if got := ruleOrder(cfg); !reflect.DeepEqual(got, want) {
 		t.Errorf("rule order:\n got %v\nwant %v", got, want)
 	}
@@ -108,24 +153,35 @@ func TestBuildRouting(t *testing.T) {
 	if dns["final"] != "dns-selected" {
 		t.Errorf("dns final = %v", dns["final"])
 	}
-	// Direct names resolve locally; a list with its own tunnel through it; the default tunnel's list needs no rule.
-	var rs []string
-	for _, r := range dns["rules"].([]any) {
-		m := r.(map[string]any)
-		rs = append(rs, m["rule_set"].([]any)[0].(string)+">"+m["server"].(string))
+	// Direct names resolve locally. A list with its own OpenVPN tunnel asks that tunnel's pushed resolvers, and the settings' resolver
+	// through the same tunnel when they have no answer. The final route (the default tunnel, office) does the same, last.
+	want = []string{"ir-cidr-dns:route>local",
+		"social-dns:evaluate>dns-pushed-t-home", "social-dns:respond", "social-dns:route>dns-t-home",
+		"mode:direct:route>local",
+		"mode:f:office:evaluate>dns-pushed-t-office", "mode:f:office:respond", "mode:f:office:route>dns-t-office",
+		"mode:f:home:evaluate>dns-pushed-t-home", "mode:f:home:respond", "mode:f:home:route>dns-t-home",
+		"mode:t:office:evaluate>dns-pushed-t-office", "mode:t:office:respond",
+		"mode:t:home:evaluate>dns-pushed-t-home", "mode:t:home:respond"}
+	if got := dnsRuleOrder(dns); !reflect.DeepEqual(got, want) {
+		t.Errorf("dns rules:\n got %v\nwant %v", got, want)
 	}
-	if !reflect.DeepEqual(rs, []string{"ir-cidr-dns>local", "social-dns>dns-t-home"}) {
-		t.Errorf("dns rules = %v", rs)
-	}
-	// One resolver through the selector, and one for each tunnel a list names (here only home).
+	// One resolver through the selector, and one for each tunnel (a list or the final route can name any of them, live).
 	servers := map[string]string{}
+	pushed := map[string]string{}
 	for _, d := range dns["servers"].([]any) {
-		if m := d.(map[string]any); m["type"] == "udp" {
+		m := d.(map[string]any)
+		switch m["type"] {
+		case LiveDNSType:
 			servers[m["tag"].(string)] = m["detour"].(string)
+		case "openvpn":
+			pushed[m["tag"].(string)] = m["endpoint"].(string)
 		}
 	}
-	if !reflect.DeepEqual(servers, map[string]string{"dns-selected": "selected", "dns-t-home": "t-home"}) {
+	if !reflect.DeepEqual(servers, map[string]string{"dns-selected": "selected", "dns-t-home": "t-home", "dns-t-office": "t-office"}) {
 		t.Errorf("DNS servers (tag > detour) = %v", servers)
+	}
+	if !reflect.DeepEqual(pushed, map[string]string{"dns-pushed-t-home": "t-home", "dns-pushed-t-office": "t-office"}) {
+		t.Errorf("pushed DNS servers (tag > endpoint) = %v", pushed)
 	}
 	// The selector holds every tunnel, and drops connections of the tunnel it leaves.
 	var sel map[string]any
@@ -168,7 +224,7 @@ func TestBuildProxyMode(t *testing.T) {
 	if in["type"] != "mixed" || in["listen"] != "127.0.0.1" || in["listen_port"] != 18080.0 || in["users"] == nil {
 		t.Errorf("inbound = %v", in)
 	}
-	if got := ruleOrder(cfg); !reflect.DeepEqual(got, []string{"sniff"}) {
+	if got := ruleOrder(cfg); !reflect.DeepEqual(got, []string{"sniff", "mode:direct", "mode:block", "mode:neutral", "mode:f:office", "mode:f:home"}) {
 		t.Errorf("rules in proxy mode = %v (no DNS hijack or private-address rule without a tun)", got)
 	}
 	if _, ok := cfg["route"].(map[string]any)["auto_detect_interface"]; ok {
@@ -194,12 +250,17 @@ func TestBuildConfigDependsOnStructureOnly(t *testing.T) {
 	if build(a) != build(same) {
 		t.Error("a display name changed the config")
 	}
+	if dns := a; true {
+		dns.DNS.Remote = "9.9.9.9"
+		if build(a) != build(dns) {
+			t.Error("the resolver's address changed the config: it would restart the engine (it is swapped live)")
+		}
+	}
 	for name, mut := range map[string]func(*Config){
 		"action":      func(c *Config) { c.Lists[0].Action = rules.Block },
 		"a new list":  func(c *Config) { c.Lists = append(c.Lists, List{ID: "c", Name: "C", Action: rules.Block}) },
 		"list target": func(c *Config) { c.Lists[1] = List{ID: "b", Name: "B", Action: rules.Tunnel, Tunnel: "home"} },
 		"a tunnel":    func(c *Config) { c.Tunnels = c.Tunnels[:1] },
-		"dns":         func(c *Config) { c.DNS.Remote = "9.9.9.9" },
 	} {
 		c := a
 		c.Lists = append([]List(nil), a.Lists...)
@@ -211,9 +272,11 @@ func TestBuildConfigDependsOnStructureOnly(t *testing.T) {
 }
 
 // The default tunnel is chosen at run time, so it must not be in the built
-// config: changing it is a switch of the selector, never a restart.
+// config: changing it is a switch of the selector, never a restart. The one exception is the final route's pushed DNS
+// (TestBuildDefaultDecidesFinalDNS), so this holds for tunnels that ignore their server's DNS.
 func TestBuildDoesNotDependOnTheDefaultTunnel(t *testing.T) {
 	a := baseConfig(t)
+	a.Tunnels[0].NoServerDNS, a.Tunnels[1].NoServerDNS = true, true
 	b := a
 	b.Default = "home"
 	x, err := Build(a)
@@ -259,7 +322,7 @@ func TestValidate(t *testing.T) {
 		"action":           func(c *Config) { c.Lists = []List{{ID: "a", Action: "vpn"}} },
 		"tunnel on block":  func(c *Config) { c.Lists = []List{{ID: "a", Action: rules.Block, Tunnel: "home"}} },
 		"unknown tunnel":   func(c *Config) { c.Lists = []List{{ID: "a", Action: rules.Tunnel, Tunnel: "lab"}} },
-		"dns":              func(c *Config) { c.DNS.Remote = "dns.example" },
+		"dns":              func(c *Config) { c.DNS.Remote = "dns.example:853" },
 		"log level":        func(c *Config) { c.Log.Level = "loud" },
 		"mode":             func(c *Config) { c.Inbound.Mode = "vpn" },
 		"proxy not local":  func(c *Config) { c.Inbound.Listen = "0.0.0.0" },
@@ -374,43 +437,55 @@ func TestBuildResolvesProxyServersOverDoH(t *testing.T) {
 	}
 }
 
-// The final route is what no list matched: direct, blocked by a last rule, a named tunnel, or the selector.
+// The final route is what no list matched: direct, blocked, a named tunnel, or the selector. It is a run-time mode, so it is not in the
+// built config: every final builds the same sing-box config, and Mode says which of its rules is in force.
 func TestBuildFinalRoute(t *testing.T) {
+	c := baseConfig(t)
+	c.Inbound = Inbound{}
+	c.Lists = []List{{ID: "ads", Name: "Ads", Action: rules.Block}}
+	base, err := Build(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := parse(t, base)
+	if got := cfg["route"].(map[string]any)["final"]; got != "selected" {
+		t.Errorf("route.final = %v: unmatched traffic goes to the selector until a mode says otherwise", got)
+	}
+	if got := cfg["dns"].(map[string]any)["final"]; got != "dns-selected" {
+		t.Errorf("dns.final = %v", got)
+	}
 	for _, tc := range []struct {
-		name         string
-		final        Final
-		wantFinal    string
-		wantDNS      string
-		wantLastRule string // "" when the rules end with the list rules
+		name  string
+		final Final
+		def   string
+		want  string
 	}{
-		{"default", Final{}, "selected", "dns-selected", ""},
-		{"tunnel", Final{Action: rules.Tunnel}, "selected", "dns-selected", ""},
-		{"named tunnel", Final{Action: rules.Tunnel, Tunnel: "home"}, "t-home", "dns-t-home", ""},
-		{"direct", Final{Action: rules.Direct}, "direct", "local", ""},
-		{"block", Final{Action: rules.Block}, "selected", "dns-selected", "reject"},
+		{"default", Final{}, "", ModeName("t:office")},
+		{"default, another", Final{}, "home", ModeName("t:home")},
+		{"tunnel", Final{Action: rules.Tunnel}, "", ModeName("t:office")},
+		{"named tunnel", Final{Action: rules.Tunnel, Tunnel: "home"}, "", ModeName("f:home")},
+		{"direct", Final{Action: rules.Direct}, "", ModeDirect},
+		{"block", Final{Action: rules.Block}, "", ModeBlock},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			c := baseConfig(t)
-			c.Inbound = Inbound{}
-			c.Lists = []List{{ID: "ads", Name: "Ads", Action: rules.Block}}
-			c.Final = tc.final
+			c := c
+			c.Final, c.Default = tc.final, tc.def
+			if got := c.Mode(); got != tc.want {
+				t.Errorf("Mode = %q, want %q", got, tc.want)
+			}
 			b, err := Build(c)
 			if err != nil {
 				t.Fatal(err)
 			}
-			cfg := parse(t, b)
-			if got := cfg["route"].(map[string]any)["final"]; got != tc.wantFinal {
-				t.Errorf("route.final = %v, want %s", got, tc.wantFinal)
-			}
-			if got := cfg["dns"].(map[string]any)["final"]; got != tc.wantDNS {
-				t.Errorf("dns.final = %v, want %s", got, tc.wantDNS)
-			}
-			order := ruleOrder(cfg)
-			last := order[len(order)-1]
-			if tc.wantLastRule == "" && last != "reject:ads" || tc.wantLastRule != "" && last != tc.wantLastRule {
-				t.Errorf("last rule = %s (order %v)", last, order)
+			if string(b) != string(base) {
+				t.Error("the final route or the default tunnel changed the built config: it would restart the engine")
 			}
 		})
+	}
+	// A default tunnel with no server DNS has nothing to switch: the neutral mode.
+	c.Tunnels[0].NoServerDNS = true
+	if got := c.Mode(); got != ModeNeutral {
+		t.Errorf("default tunnel without server DNS: Mode = %q, want %q", got, ModeNeutral)
 	}
 }
 
@@ -457,8 +532,8 @@ func TestBuildBlockQUIC(t *testing.T) {
 	cfg := parse(t, b)
 	order := ruleOrder(cfg)
 	i := quic(cfg)
-	if i != len(order)-1 || i < 2 {
-		t.Errorf("the QUIC rule is at %d in %v: it must come after every list", i, order)
+	if i < 2 || i != len(order)-1-5 { // the five mode rules (direct, block, one per tunnel, neutral) close the list
+		t.Errorf("the QUIC rule is at %d in %v: it must come after every list and before the final route's rules", i, order)
 	}
 }
 

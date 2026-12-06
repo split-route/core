@@ -86,6 +86,10 @@ type Tunnel struct {
 	// Via is the ID of another tunnel this one connects to its own server through (a chain; see chain.go). Empty: directly.
 	// The engine writes the sing-box detour from it; options can never carry one.
 	Via string `json:"via,omitempty"`
+	// NoServerDNS makes an OpenVPN tunnel ignore the DNS resolvers its server pushes and use DNS.Remote (still inside the tunnel).
+	// The zero value is the default: ask the pushed resolvers while there are any, DNS.Remote while there are none. Ignored by other
+	// protocols. Changing it restarts the engine.
+	NoServerDNS bool `json:"no_server_dns,omitempty"`
 }
 
 // Final is the route of everything no list matches: direct, blocked, or through
@@ -133,8 +137,53 @@ type DNS struct {
 	Bootstrap string `json:"bootstrap,omitempty"`
 	// Type is how Remote is asked: "" or "udp" (the default), "tcp", "tls", "https" (path /dns-query) or "quic". The
 	// encrypted types check the resolver's certificate for its IP address, so it must have one (1.1.1.1, 8.8.8.8 and
-	// 9.9.9.9 do). Changing it restarts the engine.
+	// 9.9.9.9 do). Remote and Type are swapped in the running engine: changing them restarts nothing.
 	Type string `json:"type,omitempty"`
+	// Port is the resolver's port, 0 for the protocol's own (53, 853 or 443). Path is the DoH path, "" for /dns-query; only
+	// Type "https" has one. Remote may also be a name (a DoH or DoT provider's), which is looked up by the bootstrap resolver,
+	// outside every tunnel.
+	Port uint16 `json:"port,omitempty"`
+	Path string `json:"path,omitempty"`
+	// FakeIP turns FakeIP on (tun mode only; off by default). A name that
+	// resolves through a tunnel is answered with a fake address from it at once; the engine maps the address back to the name when
+	// the app connects, and the tunnel's side resolves it (the engine's own lookups skip FakeIP and use the real resolvers, so an
+	// OpenVPN endpoint dialing a name never gets a fake address). Changing it restarts the engine.
+	FakeIP bool `json:"fakeip,omitempty"`
+	// FakeIPRange is the IPv4 range the fake addresses come from, as a canonical CIDR ("" is DefaultFakeIPRange).
+	FakeIPRange string `json:"fakeip_range,omitempty"`
+}
+
+// DefaultFakeIPRange is DNS.FakeIPRange when none was chosen: the benchmarking block, which no network routes.
+const DefaultFakeIPRange = "198.18.0.0/15"
+
+// fakeIPForbidden are the ranges a FakeIP range may not overlap: addresses that mean something on a real network, and the tun's own.
+var fakeIPForbidden = []netip.Prefix{
+	netip.MustParsePrefix("0.0.0.0/8"), netip.MustParsePrefix("10.0.0.0/8"), netip.MustParsePrefix("127.0.0.0/8"),
+	netip.MustParsePrefix("169.254.0.0/16"), netip.MustParsePrefix("172.16.0.0/12"), netip.MustParsePrefix("192.168.0.0/16"),
+	netip.MustParsePrefix("224.0.0.0/3"),
+}
+
+// ValidFakeIPRange checks DNS.FakeIPRange: "" or a canonical IPv4 CIDR with a prefix from /8 to /16 (at least 65534 addresses; the
+// engine reserves a few at the start), that overlaps no private, loopback, link-local, multicast or reserved range and not the tun's.
+// The app, the service's snapshot and the engine's config all use it.
+func ValidFakeIPRange(s string) error {
+	if s == "" {
+		return nil
+	}
+	p, err := netip.ParsePrefix(s)
+	if err != nil || p.String() != s || p.Masked() != p || !p.Addr().Is4() {
+		return fmt.Errorf("fake ip range %q must be an IPv4 range in its canonical form, like %s", s, DefaultFakeIPRange)
+	}
+	if p.Bits() < 8 || p.Bits() > 16 {
+		return fmt.Errorf("fake ip range %q must have a prefix from /8 to /16", s)
+	}
+	tun := netip.MustParsePrefix(TunAddress).Masked()
+	for _, f := range append([]netip.Prefix{tun}, fakeIPForbidden...) {
+		if p.Overlaps(f) {
+			return fmt.Errorf("fake ip range %q overlaps %s, which means something on a real network or on the tun", s, f)
+		}
+	}
+	return nil
 }
 
 // DNSTypes are the values of DNS.Type.
@@ -160,6 +209,27 @@ func ValidResolverIP(s string) bool {
 	}
 	return !a.IsLoopback() && !a.IsUnspecified() && !a.IsMulticast() && !a.IsLinkLocalUnicast()
 }
+
+var resolverNameRE = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$`)
+
+// ValidResolverHost reports whether s can be the address of a resolver: an IP address (see ValidResolverIP) or a lower-case name of
+// at least two labels whose last label is not all digits (so a mistyped address such as 1.1.1.256 is not taken for a name).
+func ValidResolverHost(s string) bool {
+	if ValidResolverIP(s) {
+		return true
+	}
+	if len(s) > 253 || !resolverNameRE.MatchString(s) || strings.HasSuffix(s, ".localhost") {
+		return false
+	}
+	last := s[strings.LastIndexByte(s, '.')+1:]
+	return strings.Trim(last, "0123456789") != ""
+}
+
+var resolverPathRE = regexp.MustCompile(`^/[A-Za-z0-9/_.~%-]{0,127}$`)
+
+// ValidResolverPath reports whether s can be the path of a DoH resolver: "" (the default, /dns-query) or an absolute path of
+// up to 128 characters with no query, fragment or space.
+func ValidResolverPath(s string) bool { return s == "" || resolverPathRE.MatchString(s) }
 
 // MaxTunMTU is the largest tun MTU a setting may ask for: a larger one was never tried on a real tun device, and a tun that
 // can't be created stops the engine (with the kill switch on, the network stays blocked).
@@ -259,11 +329,17 @@ func (c Config) Validate() error {
 		}
 		lists[l.ID] = true
 	}
-	if c.DNS.Remote != "" && !ValidResolverIP(c.DNS.Remote) {
-		return fmt.Errorf("dns remote %q must be an IP address without a zone", c.DNS.Remote)
+	if c.DNS.Remote != "" && !ValidResolverHost(c.DNS.Remote) {
+		return fmt.Errorf("dns remote %q must be an IP address without a zone, or a name", c.DNS.Remote)
 	}
 	if !slices.Contains(DNSTypes, c.DNS.Type) {
 		return fmt.Errorf("dns type %q is not one of udp, tcp, tls, https, quic", c.DNS.Type)
+	}
+	if !ValidResolverPath(c.DNS.Path) || (c.DNS.Path != "" && c.DNS.Type != "https") {
+		return fmt.Errorf("dns path %q must be empty, or an absolute path with no query, for an https resolver", c.DNS.Path)
+	}
+	if err := ValidFakeIPRange(c.DNS.FakeIPRange); err != nil {
+		return err
 	}
 	if c.DNS.Bootstrap != "" && c.DNS.Bootstrap != BootstrapSystem {
 		if !ValidResolverIP(c.DNS.Bootstrap) {

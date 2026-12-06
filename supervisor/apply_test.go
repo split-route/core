@@ -929,7 +929,7 @@ func TestApplyDNSAndTunReachTheEngineAndAreValidated(t *testing.T) {
 		"udp spelled out":    func(s *api.Snapshot) { s.DNS = &api.DNSSpec{Type: "udp"} },
 		"upper-case type":    func(s *api.Snapshot) { s.DNS = &api.DNSSpec{Type: "TLS"} },
 		"unknown type":       func(s *api.Snapshot) { s.DNS = &api.DNSSpec{Type: "doh"} },
-		"a hostname":         func(s *api.Snapshot) { s.DNS = &api.DNSSpec{Server: "dns.example.com"} },
+		"a name with a port": func(s *api.Snapshot) { s.DNS = &api.DNSSpec{Server: "dns.example.com:853"} },
 		"a zone":             func(s *api.Snapshot) { s.DNS = &api.DNSSpec{Server: "fe80::1%en0"} },
 		"a port":             func(s *api.Snapshot) { s.DNS = &api.DNSSpec{Server: "1.1.1.1:53"} },
 		"spaces":             func(s *api.Snapshot) { s.DNS = &api.DNSSpec{Server: " 1.1.1.1"} },
@@ -947,7 +947,7 @@ func TestApplyDNSAndTunReachTheEngineAndAreValidated(t *testing.T) {
 			t.Errorf("%s was accepted", name)
 		}
 	}
-	for _, ok := range []*api.DNSSpec{{Type: "quic", Server: "2606:4700:4700::1111"}, {Type: "tcp"}, {Server: "9.9.9.9"}} {
+	for _, ok := range []*api.DNSSpec{{Type: "quic", Server: "2606:4700:4700::1111"}, {Type: "tcp"}, {Server: "9.9.9.9"}, {Type: "https", Server: "dns.example.com", Port: 8443, Path: "/query"}} {
 		s.DNS = ok
 		if err := a.Apply(s); err != nil {
 			t.Errorf("%+v: %v", ok, err)
@@ -1096,8 +1096,8 @@ func TestAServerAppliedBeforeItsHopIsLetInWhenTheHopArrives(t *testing.T) {
 	a, f := testApp(t)
 	a.host.setVPN(true)
 	a.host.setSelected("c")
-	a.host.connectChain("c", "C", "vless", json.RawMessage(`{"type":"vless","server":"c.example.com","server_port":443,"uuid":"b0e80a62-8a51-47f0-91f1-f0f7faf8d9d4"}`), "c", "", "")
-	a.host.connectChain("a", "A", "vless", json.RawMessage(`{"type":"vless","server":"a.example.com","server_port":443,"uuid":"b0e80a62-8a51-47f0-91f1-f0f7faf8d9d4"}`), "a", "b", "B")
+	a.host.connectChain("c", "C", "vless", json.RawMessage(`{"type":"vless","server":"c.example.com","server_port":443,"uuid":"b0e80a62-8a51-47f0-91f1-f0f7faf8d9d4"}`), "c", "", "", false)
+	a.host.connectChain("a", "A", "vless", json.RawMessage(`{"type":"vless","server":"a.example.com","server_port":443,"uuid":"b0e80a62-8a51-47f0-91f1-f0f7faf8d9d4"}`), "a", "b", "B", false)
 	cfg := applied(t, a, f)
 	for _, tn := range cfg.Tunnels {
 		if tn.ID == "a" {
@@ -1107,7 +1107,7 @@ func TestAServerAppliedBeforeItsHopIsLetInWhenTheHopArrives(t *testing.T) {
 	if a.host.isFailed("a") {
 		t.Fatal("waiting for a hop must not be a lasting failure")
 	}
-	a.host.connectChain("b", "B", "vless", json.RawMessage(`{"type":"vless","server":"b.example.com","server_port":443,"uuid":"b0e80a62-8a51-47f0-91f1-f0f7faf8d9d4"}`), "b", "", "")
+	a.host.connectChain("b", "B", "vless", json.RawMessage(`{"type":"vless","server":"b.example.com","server_port":443,"uuid":"b0e80a62-8a51-47f0-91f1-f0f7faf8d9d4"}`), "b", "", "", false)
 	cfg = applied(t, a, f)
 	got := map[string]string{}
 	for _, tn := range cfg.Tunnels {
@@ -1141,5 +1141,25 @@ func TestAServerThatGoesThroughAFailedHopFailsWithIt(t *testing.T) {
 		if tn.ID == "a" || tn.ID == "b" {
 			t.Errorf("the engine was given %s", tn.ID)
 		}
+	}
+}
+
+// The per-tunnel choice to ignore the server's DNS reaches the engine's config, and changing it is a rebuild of the tunnel (it is
+// part of the fingerprint), not a no-op.
+func TestNoServerDNSReachesTheEngine(t *testing.T) {
+	a, f := testApp(t)
+	tn := proxy("c", "C")
+	s := api.Snapshot{VPN: true, Selected: "c", Tunnels: []api.TunnelSpec{tn}}
+	a.Apply(s)
+	if cfg := applied(t, a, f); cfg.Tunnels[0].NoServerDNS {
+		t.Fatal("server DNS is the default")
+	}
+	s.Tunnels[0].NoServerDNS = true
+	a.Apply(s)
+	if cfg := applied(t, a, f); !cfg.Tunnels[0].NoServerDNS {
+		t.Errorf("no_server_dns did not reach the engine: %+v", cfg.Tunnels[0])
+	}
+	if fingerprint(tn) == fingerprint(s.Tunnels[0]) {
+		t.Error("the fingerprint ignores no_server_dns")
 	}
 }

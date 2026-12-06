@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"path/filepath"
+	"runtime"
 	"strings"
 
 	"github.com/split-route/core/rules"
@@ -35,11 +36,89 @@ func CachePath(workDir string) string { return filepath.Join(workDir, "cache.db"
 // SelectorTag is the selector outbound that carries all traffic with no tunnel of its own.
 const SelectorTag = "selected"
 
+// TunAddress is the tun's address and TunDNSAddr the next one in its /30: the address the system's resolver is pointed at. It is
+// not the tun's own, because a packet to a local address goes over loopback and never enters the tun. platform/killswitch/pf.go
+// hardcodes the subnet (172.19.0.0/30).
+const (
+	TunAddress = "172.19.0.1/30"
+	TunDNSAddr = "172.19.0.2"
+)
+
 // bootstrapTag is the DNS server that finds proxy tunnels' servers by name.
 const bootstrapTag = "dns-bootstrap"
 
+// fakeTag is the FakeIP DNS server (tun mode).
+const fakeTag = "dns-fake"
+
 // dnsSelectorTag is the DNS server that resolves through the selector.
 const dnsSelectorTag = "dns-selected"
+
+// LiveDNSType is the DNS server type of the resolver the tunnels use; only the engine (package core) can build one.
+const LiveDNSType = "splitroute-live"
+
+// pushedTag is the DNS server that asks the resolvers an OpenVPN server pushed, through that tunnel. Which resolvers they are is
+// known only once the session is up and can change during it; sing-box follows that by itself, so a change is never a restart.
+func pushedTag(id string) string { return "dns-pushed-" + TunnelTag(id) }
+
+// The modes: what the engine switches at run time instead of restarting. sing-box matches a rule's clash_mode against the one
+// current mode, so the final route and the default tunnel's resolver are the same one value (Config.Mode).
+//
+// Every mode name has the same length (ModeName pads it). sing-box keeps the mode in a plain string that rule matching reads while
+// SetMode writes it; a read torn between the old and the new string can then only be one of them, never bytes past the end.
+var (
+	ModeDirect  = ModeName("direct")  // the final route is direct (and names resolve on the physical network)
+	ModeBlock   = ModeName("block")   // the final route is blocked
+	ModeNeutral = ModeName("neutral") // the selector carries everything and the settings' resolver is asked; a rule names it so sing-box knows it
+)
+
+// modeWidth is longer than any mode: "f:" or "t:" and a tunnel ID (at most 32 bytes).
+const modeWidth = 64
+
+// ModeName pads a mode name to the one length every mode has.
+func ModeName(s string) string {
+	if len(s) >= modeWidth {
+		return s
+	}
+	return s + strings.Repeat("~", modeWidth-len(s))
+}
+
+func finalMode(id string) string    { return ModeName("f:" + id) }
+func selectedMode(id string) string { return ModeName("t:" + id) }
+
+// Mode is the run-time state of c that Build leaves out of the sing-box config, as a mode name: the final route, and, when the
+// final route is the default tunnel and that tunnel has server DNS, which tunnel's resolvers to ask first. Build emits a rule for
+// every value this can return, so switching between them never needs a new config.
+func (c Config) Mode() string {
+	switch c.Final.Action {
+	case rules.Direct:
+		return ModeDirect
+	case rules.Block:
+		return ModeBlock
+	}
+	if c.Final.Tunnel != "" {
+		return finalMode(c.Final.Tunnel)
+	}
+	if len(c.Tunnels) > 0 {
+		id := c.DefaultID()
+		for _, t := range c.Tunnels {
+			if t.ID == id && t.UsesServerDNS() {
+				return selectedMode(id)
+			}
+		}
+	}
+	return ModeNeutral
+}
+
+// DefaultID is the tunnel that carries traffic no list names: Config.Default, or the first tunnel.
+func (c Config) DefaultID() string {
+	if c.Default != "" {
+		return c.Default
+	}
+	return c.Tunnels[0].ID
+}
+
+// UsesServerDNS reports whether t asks the DNS resolvers its OpenVPN server pushes (the default) and not the settings' resolver.
+func (t Tunnel) UsesServerDNS() bool { return t.Protocol == "openvpn" && !t.NoServerDNS }
 
 // Build returns the sing-box config for c. It is pure and deterministic, and it
 // does not depend on any list's entries (they live in rule-set files), so
@@ -49,41 +128,31 @@ func Build(c Config) ([]byte, error) {
 	if err := c.Validate(); err != nil {
 		return nil, err
 	}
-	remote := c.DNS.Remote
-	if remote == "" {
-		remote = "1.1.1.1"
-	}
 	bootstrap := c.DNS.Bootstrap
 	if bootstrap == "" {
 		bootstrap = "1.1.1.1"
 	}
 	dir := ruleset.Dir(c.WorkDir)
 
-	// Tunnels that a list names get a resolver of their own; everything else
-	// resolves through the selector.
-	named := map[string]bool{}
-	for _, l := range c.Lists {
-		if l.Action == rules.Tunnel && l.Tunnel != "" {
-			named[l.Tunnel] = true
-		}
-	}
-	if c.Final.Action == rules.Tunnel && c.Final.Tunnel != "" {
-		named[c.Final.Tunnel] = true
+	// A tunnel with server DNS answers through its pushed resolvers while it has any, and through the settings' resolver (still
+	// inside the tunnel) while it has none or they fail.
+	serverDNS := map[string]bool{}
+	for _, t := range c.Tunnels {
+		serverDNS[t.ID] = t.UsesServerDNS()
 	}
 
 	var endpoints []map[string]any
 	outbounds := []map[string]any{{"type": "direct", "tag": "direct"}}
-	// The resolver the tunnels use: the same address and transport through the selector and through each tunnel a list names.
+	// The resolver the tunnels use (DNS.Remote and DNS.Type): one for the selector and one through each tunnel. It is a transport of
+	// the engine's own ("splitroute-live") that holds the real one, so a change of address or protocol is a swap inside the running
+	// engine and not part of this config.
+	// The resolver's own name, when it is one, is looked up like a proxy server's: by the bootstrap resolver, outside every tunnel.
+	nameResolver := "local"
+	if bootstrap != BootstrapSystem {
+		nameResolver = bootstrapTag
+	}
 	remoteServer := func(tag, detour string) map[string]any {
-		typ := c.DNS.Type
-		if typ == "" {
-			typ = "udp"
-		}
-		srv := map[string]any{"type": typ, "tag": tag, "server": remote, "detour": detour}
-		if typ == "https" {
-			srv["path"] = "/dns-query"
-		}
-		return srv
+		return map[string]any{"type": LiveDNSType, "tag": tag, "detour": detour, "resolver": nameResolver}
 	}
 	dnsServers := []map[string]any{{"type": "local", "tag": "local"}, remoteServer(dnsSelectorTag, SelectorTag)}
 	if bootstrap != BootstrapSystem {
@@ -105,7 +174,9 @@ func Build(c Config) ([]byte, error) {
 		applyFingerprint(t.Protocol, o, c.TLSFingerprint)
 		o["tag"] = TunnelTag(t.ID)
 		resolver := "local" // the server's own name must not need a tunnel
-		if !p.endpoint && bootstrap != BootstrapSystem {
+		// An endpoint (OpenVPN, WireGuard) keeps the system resolver, except on Android: there it has no resolv.conf to read, and the
+		// engine's "local" resolver falls back to [::1]:53 and never finds the server.
+		if (!p.endpoint || runtime.GOOS == "android") && bootstrap != BootstrapSystem {
 			resolver = bootstrapTag
 		}
 		// The detour is the engine's: Via was checked (CheckChains) and detour in options is refused at any depth. A server with a
@@ -143,8 +214,10 @@ func Build(c Config) ([]byte, error) {
 			outbounds = append(outbounds, o)
 		}
 		members = append(members, TunnelTag(t.ID))
-		if named[t.ID] {
-			dnsServers = append(dnsServers, remoteServer("dns-"+TunnelTag(t.ID), TunnelTag(t.ID)))
+		dnsServers = append(dnsServers, remoteServer("dns-"+TunnelTag(t.ID), TunnelTag(t.ID)))
+		if serverDNS[t.ID] {
+			dnsServers = append(dnsServers, map[string]any{"type": "openvpn", "tag": pushedTag(t.ID), "endpoint": TunnelTag(t.ID),
+				"accept_default_resolvers": true, "accept_search_domain": true})
 		}
 	}
 	// interrupt_exist_connections: after a switch, connections that were open
@@ -174,6 +247,51 @@ func Build(c Config) ([]byte, error) {
 		// What applications ask (through the hijack): no IPv6 address for any name. A lookup the engine makes for a
 		// server's name names its resolver and skips these rules, so servers on IPv6-only networks are still found.
 		dnsRules = append(dnsRules, map[string]any{"query_type": []string{"AAAA"}, "action": "predefined", "rcode": "NOERROR"})
+	}
+	with := func(cond, extra map[string]any) map[string]any {
+		r := map[string]any{}
+		for k, v := range cond {
+			r[k] = v
+		}
+		for k, v := range extra {
+			r[k] = v
+		}
+		return r
+	}
+	// FakeIP (tun mode, when asked for): a name that resolves through a tunnel is answered at once with a fake address, for A and AAAA only (the
+	// transport refuses other types, which fall through to the real resolver). The engine's own lookups skip this server, so they
+	// reach the rules after it: an OpenVPN endpoint dialing a name uses the pushed resolvers or the tunnel's, never a fake address.
+	fake := tun && c.DNS.FakeIP
+	if fake {
+		rng := c.DNS.FakeIPRange
+		if rng == "" {
+			rng = DefaultFakeIPRange
+		}
+		dnsServers = append(dnsServers, map[string]any{"type": "fakeip", "tag": fakeTag, "inet4_range": rng})
+	}
+	fakeFirst := func(cond map[string]any) {
+		if fake {
+			dnsRules = append(dnsRules, with(cond, map[string]any{"query_type": []string{"A", "AAAA"}, "action": "route", "server": fakeTag}))
+		}
+	}
+	// pushedFirst asks tunnel id's pushed resolvers for the queries cond matches and answers with the result when it is NOERROR;
+	// any other answer, or none, leaves the query to the rules after it.
+	evals := 0
+	pushedFirst := func(cond map[string]any, id string) {
+		evals++
+		tag := fmt.Sprintf("%s-%d", pushedTag(id), evals) // sing-box wants every evaluate tag unique
+		dnsRules = append(dnsRules,
+			with(cond, map[string]any{"action": "evaluate", "server": pushedTag(id), "tag": tag}),
+			with(cond, map[string]any{"match_response": tag, "response_rcode": "NOERROR", "action": "respond"}))
+	}
+	// viaTunnel sends the queries cond matches to tunnel id's resolver: its pushed one first when it has server DNS, else, and for
+	// any other answer or none, the settings' resolver through the same tunnel.
+	viaTunnel := func(cond map[string]any, id string) {
+		fakeFirst(cond)
+		if serverDNS[id] {
+			pushedFirst(cond, id)
+		}
+		dnsRules = append(dnsRules, with(cond, map[string]any{"action": "route", "server": "dns-" + TunnelTag(id)}))
 	}
 	declare := func(tag, path string) string {
 		format := "source"
@@ -211,6 +329,11 @@ func Build(c Config) ([]byte, error) {
 					dnsRules = append(dnsRules, map[string]any{"rule_set": []string{declare(l.ID+"-dns", ruleset.DNSPath(dir, l.ID))}, "action": "route", "server": server})
 				}
 			}
+			dnsTwinVia := func(id string) {
+				if hasSet {
+					viaTunnel(map[string]any{"rule_set": []string{declare(l.ID+"-dns", ruleset.DNSPath(dir, l.ID))}}, id)
+				}
+			}
 			switch tier {
 			case rules.Block:
 				add(map[string]any{"action": "reject"})
@@ -226,7 +349,7 @@ func Build(c Config) ([]byte, error) {
 				}
 				add(map[string]any{"action": "route", "outbound": target})
 				if l.Tunnel != "" { // the selector's resolver is the final one anyway
-					dnsTwin("dns-" + TunnelTag(l.Tunnel))
+					dnsTwinVia(l.Tunnel)
 				}
 			}
 		}
@@ -238,17 +361,22 @@ func Build(c Config) ([]byte, error) {
 		routeRules = append(routeRules, map[string]any{"network": "udp", "port": 443, "action": "reject"})
 	}
 
-	// The final route: what no list matched. Unlike the default tunnel, a change here changes the config,
-	// so the engine restarts.
-	final, dnsFinal := SelectorTag, dnsSelectorTag
-	switch c.Final.Action {
-	case rules.Direct:
-		final, dnsFinal = "direct", "local" // everything else is direct, so it resolves on the physical network too
-	case rules.Block:
-		routeRules = append(routeRules, map[string]any{"action": "reject"}) // matches whatever the rules above did not
-	case rules.Tunnel:
-		if c.Final.Tunnel != "" {
-			final, dnsFinal = TunnelTag(c.Final.Tunnel), "dns-"+TunnelTag(c.Final.Tunnel)
+	// The final route (what no list matched) is not part of the config: it is a mode (Config.Mode) the engine switches at run time,
+	// so changing it, like changing the default tunnel, restarts nothing. Until a mode is set the selector carries it.
+	routeRules = append(routeRules,
+		map[string]any{"clash_mode": ModeDirect, "action": "route", "outbound": "direct"},
+		map[string]any{"clash_mode": ModeBlock, "action": "reject"},
+		map[string]any{"clash_mode": ModeNeutral, "action": "route", "outbound": SelectorTag})
+	dnsRules = append(dnsRules, map[string]any{"clash_mode": ModeDirect, "action": "route", "server": "local"}) // it resolves on the physical network too
+	for _, t := range c.Tunnels {
+		routeRules = append(routeRules, map[string]any{"clash_mode": finalMode(t.ID), "action": "route", "outbound": TunnelTag(t.ID)})
+		viaTunnel(map[string]any{"clash_mode": finalMode(t.ID)}, t.ID)
+	}
+	fakeFirst(map[string]any{"clash_mode": ModeNeutral})
+	for _, t := range c.Tunnels { // the default tunnel is final: its pushed resolvers first, then the selector's
+		if serverDNS[t.ID] {
+			fakeFirst(map[string]any{"clash_mode": selectedMode(t.ID)})
+			pushedFirst(map[string]any{"clash_mode": selectedMode(t.ID)}, t.ID)
 		}
 	}
 
@@ -261,13 +389,13 @@ func Build(c Config) ([]byte, error) {
 		"find_process":            programs,
 		"rules":                   routeRules,
 		"rule_set":                ruleSets,
-		"final":                   final,
+		"final":                   SelectorTag,
 	}
 	var inbound map[string]any
 	if tun {
 		// The engine's own sockets (to the tunnels' servers) must not enter its tun.
 		route["auto_detect_interface"] = true
-		addresses := []string{"172.19.0.1/30"}
+		addresses := []string{TunAddress}
 		if c.BlockIPv6 {
 			addresses = append(addresses, "fdfe:dcba:9876::1/126") // so the system sends IPv6 into the tun, to be refused
 		}
@@ -287,7 +415,7 @@ func Build(c Config) ([]byte, error) {
 	}
 	cfg := map[string]any{
 		"log":       map[string]any{"level": level, "timestamp": true},
-		"dns":       map[string]any{"servers": dnsServers, "rules": dnsRules, "final": dnsFinal},
+		"dns":       map[string]any{"servers": dnsServers, "rules": dnsRules, "final": dnsSelectorTag},
 		"inbounds":  []map[string]any{inbound},
 		"outbounds": outbounds,
 		"route":     route,
@@ -295,7 +423,8 @@ func Build(c Config) ([]byte, error) {
 		// engine does), and without a path it opens "cache.db" in the working directory:
 		// "/" for a service under launchd, which is read-only. So the path is always ours.
 		// It would also keep the selector's last choice; Engine.start removes the file first.
-		"experimental": map[string]any{"cache_file": map[string]any{"enabled": true, "path": CachePath(c.WorkDir)}},
+		// store_fakeip keeps the name behind each fake address across an engine restart (the route refuses a fake address it has no name for).
+		"experimental": map[string]any{"cache_file": map[string]any{"enabled": true, "path": CachePath(c.WorkDir), "store_fakeip": fake}},
 	}
 	if len(endpoints) > 0 {
 		cfg["endpoints"] = endpoints

@@ -47,7 +47,7 @@ func TestHostLiveTun(t *testing.T) {
 	defer os.RemoveAll(dir)
 
 	before := sh("route", "-n", "get", "1.1.1.1")
-	h := newHost(dir, coreEngine)
+	h := newHost(dir, coreEngine, nil)
 	h.settle = 20 * time.Millisecond
 	defer h.close()
 	h.connect("t1", "Lab", options)

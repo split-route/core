@@ -47,7 +47,7 @@ func TestHostLive(t *testing.T) {
 	dir, _ := os.MkdirTemp("", "srl")
 	defer os.RemoveAll(dir)
 
-	h := newHost(dir, coreEngine)
+	h := newHost(dir, coreEngine, nil)
 	h.settle = 20 * time.Millisecond
 	h.inbound = config.Inbound{Mode: "proxy", Listen: "127.0.0.1", Port: port}
 	defer h.close()

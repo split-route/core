@@ -62,3 +62,17 @@ func TestPeerAuthentication(t *testing.T) {
 		t.Fatalf("nil policy: %v", err)
 	}
 }
+
+// Root is allowed; so is the console user (macOS); another account, even one in a group the service used to trust, is not.
+func TestRootOrConsoleUser(t *testing.T) {
+	allow := RootOrConsoleUser()
+	if !allow(Peer{UID: 0}) {
+		t.Error("root refused")
+	}
+	if allow(Peer{UID: 4242424, Groups: []uint32{80}}) { // 80 is macOS's admin group
+		t.Error("an unrelated account in the admin group was allowed")
+	}
+	if console, ok := consoleUID(); ok && console != 0 && !allow(Peer{UID: console}) {
+		t.Error("the console user was refused")
+	}
+}

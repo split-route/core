@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"strconv"
 	"strings"
 	"time"
 
@@ -115,6 +116,9 @@ func (a *Supervisor) Apply(s api.Snapshot) error {
 	}
 	// Before the engine starts, so the VPN never comes up unprotected; a failure stops the apply. Off, or the
 	// VPN switched off, is the user's intent: that alone removes the rules (a crash never does).
+	if !s.VPN {
+		a.ks.clear() // switched off by the person: a barrier a failed restart left must not outlive it
+	}
 	if err := a.ks.Set(s.VPN && s.KillSwitch, s.KillSwitchLAN); err != nil {
 		return err
 	}
@@ -136,7 +140,7 @@ func (a *Supervisor) Apply(s api.Snapshot) error {
 	if s.DNS != nil {
 		dns = *s.DNS
 	}
-	a.host.setDNS(dns.Type, dns.Server)
+	a.host.setDNS(dns.Type, dns.Server, uint16(dns.Port), dns.Path, dns.FakeIP, dns.FakeIPRange)
 	var tun api.TunSpec
 	if s.Tun != nil {
 		tun = *s.Tun
@@ -311,7 +315,7 @@ func fingerprint(t api.TunnelSpec) string {
 	h := sha256.New()
 	// The route (Via) is part of what a tunnel is: a server moved behind another, or out from behind it, must be rebuilt, never left
 	// as the engine has it (it would keep its old path, silently).
-	for _, p := range []string{t.Protocol, t.Profile, string(t.Options), t.Username, t.Password, t.KeyPassword, t.Via} {
+	for _, p := range []string{t.Protocol, t.Profile, string(t.Options), t.Username, t.Password, t.KeyPassword, t.Via, strconv.FormatBool(t.NoServerDNS)} {
 		fmt.Fprintf(h, "%d:%s|", len(p), p)
 	}
 	return hex.EncodeToString(h.Sum(nil))
@@ -356,7 +360,7 @@ func (a *Supervisor) connect(t api.TunnelSpec, viaName string) error {
 	if err != nil {
 		return err
 	}
-	a.host.connectChain(t.ID, t.Name, t.Protocol, opts, sig, t.Via, viaName)
+	a.host.connectChain(t.ID, t.Name, t.Protocol, opts, sig, t.Via, viaName, t.NoServerDNS)
 	return nil
 }
 

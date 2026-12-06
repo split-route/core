@@ -21,6 +21,7 @@ import (
 	"github.com/split-route/core/platform/ipc"
 	"github.com/split-route/core/platform/killswitch"
 	"github.com/split-route/core/platform/service"
+	"github.com/split-route/core/platform/sysdns"
 	"github.com/split-route/core/supervisor/api"
 )
 
@@ -41,6 +42,7 @@ usage:
   splitrouted install         install this binary as the system service and start it (root)
   splitrouted uninstall       stop and remove the system service, and its kill switch rules (root)
   splitrouted killswitch off  remove the kill switch's firewall rules (root)
+  splitrouted dns off         remove the system DNS entry the service installs while the VPN is on (root)
   splitrouted version
 `
 
@@ -92,6 +94,15 @@ func main() {
 			log.Fatalf("splitrouted: %v", err)
 		}
 		fmt.Println("kill switch rules removed; turn it off in the app too, or the next change puts them back")
+	case "dns":
+		if len(os.Args) != 3 || os.Args[2] != "off" || os.Geteuid() != 0 {
+			fmt.Fprint(os.Stderr, usage)
+			os.Exit(2)
+		}
+		if err := sysdns.Off(); err != nil {
+			log.Fatalf("splitrouted: %v", err)
+		}
+		fmt.Println("system DNS entry removed")
 	default:
 		fmt.Fprint(os.Stderr, usage)
 		os.Exit(2)
@@ -112,7 +123,7 @@ func serve(stateDir string) error {
 	if err != nil {
 		return fmt.Errorf("control socket: %w", err) // without it nothing can drive the service
 	}
-	srv := grpc.NewServer(append(api.ServerOptions(), grpc.Creds(ipc.Credentials(ipc.RootOrAdmin())))...)
+	srv := grpc.NewServer(append(api.ServerOptions(), grpc.Creds(ipc.Credentials(ipc.RootOrConsoleUser())))...)
 	api.Register(srv, a)
 	go srv.Serve(ln)
 	defer srv.Stop()

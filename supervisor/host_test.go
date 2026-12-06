@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/netip"
 	"strings"
 	"sync"
 	"testing"
@@ -154,7 +155,7 @@ func (f *fakes) latest() *fakeEngine {
 func testHost(t *testing.T) (*host, *fakes) {
 	t.Helper()
 	f := &fakes{}
-	h := newHost("/data/work", f.factory)
+	h := newHost("/data/work", f.factory, nil)
 	h.settle = time.Hour
 	h.vpnOn, h.selected = true, "t1" // the VPN is on and t1 is selected, unless a test says otherwise
 	t.Cleanup(h.close)
@@ -176,7 +177,7 @@ func ids(c config.Config) []string {
 
 func TestHostAppliesABurstOnce(t *testing.T) {
 	f := &fakes{}
-	h := newHost("/data/work", f.factory)
+	h := newHost("/data/work", f.factory, nil)
 	h.settle = 40 * time.Millisecond
 	h.vpnOn, h.selected = true, "t1"
 	defer h.close()
@@ -470,7 +471,7 @@ func TestHostKeepsCredentialsToItself(t *testing.T) {
 
 func TestHostDoesNothingAfterClose(t *testing.T) {
 	f := &fakes{}
-	h := newHost("/data/work", f.factory)
+	h := newHost("/data/work", f.factory, nil)
 	h.settle = 10 * time.Millisecond
 	h.connect("t1", "Office", opts("a", "pa"))
 	h.close()
@@ -494,5 +495,60 @@ func TestHostWaitingForCredentials(t *testing.T) {
 	h.applyNow()
 	if h.isWaiting("t1") || f.count() != 1 {
 		t.Error("credentials didn't start the tunnel")
+	}
+}
+
+type fakeSysDNS struct {
+	mu    sync.Mutex
+	calls []string
+}
+
+func (s *fakeSysDNS) note(c string) { s.mu.Lock(); s.calls = append(s.calls, c); s.mu.Unlock() }
+func (s *fakeSysDNS) Set(a netip.Addr) error {
+	s.note("set " + a.String())
+	return nil
+}
+func (s *fakeSysDNS) Clear()   { s.note("clear") }
+func (s *fakeSysDNS) Restore() { s.note("restore") }
+func (s *fakeSysDNS) last() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.calls[len(s.calls)-1]
+}
+
+func TestHostPointsTheSystemAtTheTunWhileTheEngineRuns(t *testing.T) {
+	h, _ := testHost(t)
+	sys := &fakeSysDNS{}
+	h.sysDNS = sys
+	h.connect("t1", "Office", opts("a", "pa"))
+	h.mu.Lock()
+	h.applyLocked()
+	h.mu.Unlock()
+	if sys.last() != "set "+config.TunDNSAddr {
+		t.Fatalf("after start: %v", sys.calls)
+	}
+	// The engine stopping clears it first.
+	h.setVPN(false)
+	h.mu.Lock()
+	h.applyLocked()
+	h.mu.Unlock()
+	if sys.last() != "clear" {
+		t.Fatalf("after stop: %v", sys.calls)
+	}
+}
+
+func TestHostNeverTouchesTheSystemInProxyMode(t *testing.T) {
+	h, _ := testHost(t)
+	sys := &fakeSysDNS{}
+	h.sysDNS = sys
+	h.inbound = config.Inbound{Mode: "proxy", Listen: "127.0.0.1", Port: 1080}
+	h.connect("t1", "Office", opts("a", "pa"))
+	h.mu.Lock()
+	h.applyLocked()
+	h.mu.Unlock()
+	for _, c := range sys.calls {
+		if len(c) >= 3 && c[:3] == "set" {
+			t.Fatalf("proxy mode set the system's resolver: %v", sys.calls)
+		}
 	}
 }

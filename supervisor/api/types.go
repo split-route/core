@@ -106,6 +106,15 @@ type FinalSpec struct {
 type DNSSpec struct {
 	Type   string `json:"type,omitempty"`
 	Server string `json:"server,omitempty"`
+	// FakeIP answers names that resolve through a tunnel with fake addresses (see config.DNS.FakeIP); off by default. FakeIPRange is the
+	// IPv4 range they come from: a canonical CIDR from /8 to /16 that overlaps no private or reserved range; "" is 198.18.0.0/15.
+	// API rev 27: an older service has no fake addresses.
+	FakeIP      bool   `json:"fake_ip,omitempty"`
+	FakeIPRange string `json:"fake_ip_range,omitempty"`
+	// Port is the resolver's port (0: the protocol's own) and Path the DoH path ("": /dns-query). Server may also be a lower-case
+	// name, which the bootstrap resolver looks up. API rev 28: an older service accepts only an address, on the protocol's own port.
+	Port int    `json:"port,omitempty"`
+	Path string `json:"path,omitempty"`
 }
 
 // TunSpec is how the tun carries packets: Stack "gvisor" or "mixed" ("" is the system stack, the default) and an MTU of 0
@@ -134,6 +143,9 @@ type TunnelSpec struct {
 	Via string `json:"via,omitempty"`
 	// KeyPassword opens the profile's encrypted client key. The engine is given the plain key, in memory only.
 	KeyPassword string `json:"key_password,omitempty"`
+	// NoServerDNS makes an OpenVPN tunnel ignore the DNS resolvers its server pushes and use the snapshot's dns setting instead (still
+	// inside the tunnel). The default asks the pushed ones while there are any. API rev 26: an older service always uses the dns setting.
+	NoServerDNS bool `json:"no_server_dns,omitempty"`
 }
 
 // List formats: how a ListSpec carries its entries.
@@ -187,11 +199,23 @@ func (s Snapshot) Validate() error {
 		}
 		// The canonical text of a resolver address the core accepts (no zone, not loopback, unspecified, multicast, link-local or
 		// IPv4-mapped): what the app stores, so the app and the service accept the same values.
+		if err := config.ValidFakeIPRange(d.FakeIPRange); err != nil {
+			return err
+		}
 		if d.Server != "" {
-			a, err := netip.ParseAddr(d.Server)
-			if err != nil || a.String() != d.Server || !config.ValidResolverIP(d.Server) {
-				return fmt.Errorf("dns server %q must be an IP address in its canonical form (no zone, port, loopback, multicast or link-local address)", d.Server)
+			if a, err := netip.ParseAddr(d.Server); err == nil {
+				if a.String() != d.Server || !config.ValidResolverIP(d.Server) {
+					return fmt.Errorf("dns server %q must be an IP address in its canonical form (no zone, loopback, multicast or link-local address), or a name", d.Server)
+				}
+			} else if !config.ValidResolverHost(d.Server) {
+				return fmt.Errorf("dns server %q must be an IP address in its canonical form, or a lower-case name (no port or path: they are separate fields)", d.Server)
 			}
+		}
+		if d.Port < 0 || d.Port > 65535 {
+			return fmt.Errorf("dns port %d must be from 1 to 65535, or 0 for the protocol's own", d.Port)
+		}
+		if !config.ValidResolverPath(d.Path) || (d.Path != "" && d.Type != "https") {
+			return fmt.Errorf("dns path %q must be empty, or an absolute path with no query, for an https resolver", d.Path)
 		}
 	}
 	if t := s.Tun; t != nil {
@@ -291,7 +315,7 @@ type ListCount struct {
 
 // APIRevision is bumped when the app needs something of the service that an older one would silently ignore (a new
 // snapshot field, say). The app compares it with the one it needs and says the service must be restarted.
-const APIRevision = 25 // 25: a tunnel can go through another (tunnels[].via) and a server's options can hold a shadowtls object (an older service would connect directly or refuse the key: the app sends neither to one); 24: dns (type and server of the tunnels' resolver) and tun (stack and MTU) in the snapshot (an older service ignores them); 23: rules can match the sniffed protocol, client and IP version (rules.protocol, client, ip_version: an older service would drop them and match everything else); 22: OpenConnect tunnels (options plus a sign-in in the spec, sent beside them and kept in memory); 21: more protocols (hysteria, socks, http, ssh, snell, WireGuard, and WireGuard files in parse_links), tcp_multi_path allowed; 20: stats has the current connection's totals (session); 19: stats can return the per-second speeds (since_speed); 18: stats is the traffic log by 5-minute bucket (since_bucket), not running counters; 17: stats and connected_since; 16: server_country (the country of each server, offline); 15: route_test and exit_ip, block IPv6; 14: block STUN and a default TLS fingerprint; 13: test methods (tcp, icmp, connect with a URL and a timeout); 12: rules and rule-set lists (check_rules, check_ruleset); 11: keyword, regexp, port, app and process list entries; 10: automatic bootstrap resolver; 9: block QUIC; 8: .srs lists (parse_entries data); 7: key password for an encrypted OpenVPN key; 6: final route; 5: bootstrap resolver; 4: kill switch (3: OpenVPN tunnels are tested by address)
+const APIRevision = 28 // 28: dns.port and dns.path, and dns.server may be a name (an older service accepts only an address on the protocol's own port); 27: dns.fake_ip and dns.fake_ip_range (fake addresses for names that resolve through a tunnel, off by default; an older service has none); 26: an OpenVPN tunnel asks the DNS resolvers its server pushes unless tunnels[].no_server_dns (an older service always uses the dns setting); 25: a tunnel can go through another (tunnels[].via) and a server's options can hold a shadowtls object (an older service would connect directly or refuse the key: the app sends neither to one); 24: dns (type and server of the tunnels' resolver) and tun (stack and MTU) in the snapshot (an older service ignores them); 23: rules can match the sniffed protocol, client and IP version (rules.protocol, client, ip_version: an older service would drop them and match everything else); 22: OpenConnect tunnels (options plus a sign-in in the spec, sent beside them and kept in memory); 21: more protocols (hysteria, socks, http, ssh, snell, WireGuard, and WireGuard files in parse_links), tcp_multi_path allowed; 20: stats has the current connection's totals (session); 19: stats can return the per-second speeds (since_speed); 18: stats is the traffic log by 5-minute bucket (since_bucket), not running counters; 17: stats and connected_since; 16: server_country (the country of each server, offline); 15: route_test and exit_ip, block IPv6; 14: block STUN and a default TLS fingerprint; 13: test methods (tcp, icmp, connect with a URL and a timeout); 12: rules and rule-set lists (check_rules, check_ruleset); 11: keyword, regexp, port, app and process list entries; 10: automatic bootstrap resolver; 9: block QUIC; 8: .srs lists (parse_entries data); 7: key password for an encrypted OpenVPN key; 6: final route; 5: bootstrap resolver; 4: kill switch (3: OpenVPN tunnels are tested by address)
 
 // Status is what the control socket returns for `status`.
 type Status struct {

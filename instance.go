@@ -15,12 +15,15 @@ import (
 	"time"
 
 	box "github.com/sagernet/sing-box"
+	"github.com/sagernet/sing-box/adapter"
+	"github.com/sagernet/sing-box/common/trafficcontrol"
 	"github.com/sagernet/sing-box/common/urltest"
-	"github.com/sagernet/sing-box/include"
+	"github.com/sagernet/sing-box/experimental/clashmode"
 	"github.com/sagernet/sing-box/log"
 	"github.com/sagernet/sing-box/option"
 	"github.com/sagernet/sing/common/json"
 	M "github.com/sagernet/sing/common/metadata"
+	"github.com/sagernet/sing/service"
 
 	"github.com/split-route/core/config"
 	"github.com/split-route/core/ruleset"
@@ -37,13 +40,19 @@ const eventBuffer = 256
 // tun devices). mu guards what apps read while that happens (status, the tunnels'
 // endpoints) and is never held across a wait.
 type Instance struct {
-	life   sync.Mutex
-	cfg    config.Config
-	built  []byte // the sing-box config the running instance was built from
-	inst   *box.Box
-	stats  *statsTracker // counts what this instance carries (see Stats)
-	cancel context.CancelFunc
-	wg     sync.WaitGroup // the watchers
+	life                    sync.Mutex
+	cfg                     config.Config
+	platform                adapter.PlatformInterface // nil: the engine opens the tun and binds sockets itself
+	built                   []byte                    // the sing-box config the running instance was built from
+	inst                    *box.Box
+	stats                   *statsTracker           // counts what this instance carries (see Stats)
+	guardHold, guardRelease func()                  // see SetRestartGuard
+	dnsRouter               adapter.DNSRouter       // to drop its cache when the resolver changes
+	dns                     *dnsSettings            // the resolver the tunnels use, swapped live (see dns_live.go); nil while stopped
+	modes                   *clashmode.Manager      // the run-time mode (Config.Mode); nil while stopped
+	flows                   *trafficcontrol.Manager // the connections open, so a change of the final route can end them
+	cancel                  context.CancelFunc
+	wg                      sync.WaitGroup // the watchers
 
 	mu      sync.Mutex
 	running bool
@@ -59,10 +68,7 @@ type Instance struct {
 
 // defaultID is the tunnel that carries traffic no list names: Config.Default, or the first tunnel.
 func defaultID(c config.Config) string {
-	if c.Default != "" {
-		return c.Default
-	}
-	return c.Tunnels[0].ID
+	return c.DefaultID()
 }
 
 func tunnelIDs(c config.Config) []string {
@@ -73,12 +79,23 @@ func tunnelIDs(c config.Config) []string {
 	return ids
 }
 
+// Option changes how an Instance is built.
+type Option func(*Instance)
+
+// WithPlatform gives the engine the system's own way to open the tunnel, protect its sockets and watch the network, where the
+// engine can't do those itself (Android's VpnService hands over the tun file descriptor). Without it the engine does them itself.
+func WithPlatform(p adapter.PlatformInterface) Option { return func(e *Instance) { e.platform = p } }
+
 // New validates cfg and returns an engine that has started nothing.
-func New(cfg config.Config) (*Instance, error) {
+func New(cfg config.Config, opts ...Option) (*Instance, error) {
 	if _, err := config.Build(cfg); err != nil {
 		return nil, err
 	}
-	return &Instance{cfg: cfg, ids: tunnelIDs(cfg), def: defaultID(cfg), events: make(chan status.Event, eventBuffer), status: map[string]*status.TunnelStatus{}}, nil
+	e := &Instance{cfg: cfg, ids: tunnelIDs(cfg), def: defaultID(cfg), events: make(chan status.Event, eventBuffer), status: map[string]*status.TunnelStatus{}}
+	for _, o := range opts {
+		o(e)
+	}
+	return e, nil
 }
 
 // Events delivers state changes and log lines until Close.
@@ -111,7 +128,21 @@ func (w logWriter) WriteMessage(level log.Level, message string) {
 func (e *Instance) Start() error {
 	e.life.Lock()
 	defer e.life.Unlock()
-	return e.start()
+	err := e.start()
+	if err == nil && e.guardRelease != nil {
+		e.guardRelease() // a restart that failed earlier left the barrier up; this engine is running
+	}
+	return err
+}
+
+// SetRestartGuard registers what to do around a restart: hold before the engine stops (so nothing can leave outside the tunnel while
+// it is down) and release once the new one is running. A restart that fails does not release: the guard stays up, and traffic stays
+// blocked instead of going out. Release also runs when an engine first starts, which ends a hold a failed restart left. Both are
+// optional and must not call back into the engine.
+func (e *Instance) SetRestartGuard(hold, release func()) {
+	e.life.Lock()
+	defer e.life.Unlock()
+	e.guardHold, e.guardRelease = hold, release
 }
 
 func (e *Instance) start() error {
@@ -142,7 +173,10 @@ func (e *Instance) start() error {
 		return err
 	}
 
-	ctx := include.Context(context.Background())
+	ctx, dnsSet := newContext(e.cfg.DNS)
+	if e.platform != nil {
+		service.MustRegister[adapter.PlatformInterface](ctx, e.platform)
+	}
 	var opts option.Options
 	if err := json.UnmarshalContext(ctx, built, &opts); err != nil {
 		if strings.Contains(err.Error(), "unknown") {
@@ -168,6 +202,14 @@ func (e *Instance) start() error {
 	// sing-box chooses the selector's first member until told otherwise: say which one.
 	if err := selectDefault(inst, defaultID(e.cfg)); err != nil {
 		inst.Close()
+		return err
+	}
+	// And the mode: the final route and the default tunnel's resolver. Nothing is carried yet, so there is nothing to end.
+	e.dns, e.dnsRouter = dnsSet, service.FromContext[adapter.DNSRouter](ctx)
+	e.modes, e.flows = service.PtrFromContext[clashmode.Manager](ctx), service.PtrFromContext[trafficcontrol.Manager](ctx)
+	if err := e.setMode(e.cfg.Mode()); err != nil {
+		inst.Close()
+		e.modes, e.flows, e.dns, e.dnsRouter = nil, nil, nil, nil
 		return err
 	}
 	wctx, cancel := context.WithCancel(context.Background())
@@ -197,6 +239,52 @@ func (e *Instance) start() error {
 	for id, v := range vpn {
 		e.wg.Add(1)
 		go e.watch(wctx, id, v)
+	}
+	return nil
+}
+
+// applyDNS swaps the resolver the tunnels use to d's. Answers cached from the old one are dropped, so none outlives the choice.
+func (e *Instance) applyDNS(d config.DNS) error { return e.applyDNSAt(d, 0) }
+
+// applyDNSAt is applyDNS at a port other than the one in d; only a test names one.
+func (e *Instance) applyDNSAt(d config.DNS, port uint16) error {
+	if port == 0 {
+		port = d.Port
+	}
+	changed, err := e.dns.apply(d.Type, d.Remote, port, d.Path)
+	if changed && e.dnsRouter != nil {
+		e.dnsRouter.ClearCache()
+	}
+	return err
+}
+
+// routePolicy is what a mode decides about the route: every mode that leaves the final route to the selector is one policy, because
+// the selector closes the connections of the tunnel it leaves by itself.
+func routePolicy(mode string) string {
+	if strings.HasPrefix(mode, "t:") || mode == config.ModeNeutral {
+		return config.ModeNeutral
+	}
+	return mode
+}
+
+// setMode switches the engine to mode. When the final route changes (direct, blocked, another tunnel, or back to the selector), the
+// connections open were routed by the old one and are ended, as a restart would have; a change of only which resolvers come first
+// ends none (the DNS cache is dropped by sing-box). It reports an error when sing-box did not take the mode, which would leave
+// the rules of the old one in force.
+func (e *Instance) setMode(mode string) error {
+	if e.modes == nil || e.flows == nil {
+		return errors.New("sing-box has no mode manager")
+	}
+	old := e.modes.Mode()
+	if strings.EqualFold(old, mode) {
+		return nil
+	}
+	e.modes.SetMode(mode)
+	if !strings.EqualFold(e.modes.Mode(), mode) {
+		return fmt.Errorf("sing-box did not switch to the mode %q", mode)
+	}
+	if routePolicy(old) != routePolicy(mode) {
+		e.flows.CloseAllConnections()
 	}
 	return nil
 }
@@ -275,7 +363,7 @@ func (e *Instance) stop() error {
 	if e.stats != nil {
 		e.stats.setEnabled(false)
 	}
-	e.inst, e.cancel, e.stats = nil, nil, nil
+	e.inst, e.cancel, e.stats, e.modes, e.flows, e.dns, e.dnsRouter = nil, nil, nil, nil, nil, nil, nil
 	e.mu.Lock()
 	e.vpn = nil
 	var stopped []status.TunnelStatus
@@ -312,12 +400,17 @@ func (e *Instance) Close() error {
 // again, which reconnects every tunnel. It reports whether it restarted. A
 // config that fails validation changes nothing.
 func (e *Instance) Reload(cfg config.Config) (restarted bool, err error) {
+	e.life.Lock()
+	defer e.life.Unlock()
+	return e.reload(cfg)
+}
+
+// reload is Reload with life held.
+func (e *Instance) reload(cfg config.Config) (restarted bool, err error) {
 	built, err := config.Build(cfg)
 	if err != nil {
 		return false, err
 	}
-	e.life.Lock()
-	defer e.life.Unlock()
 	same := e.inst != nil && string(built) == string(e.built)
 	// A tracker can only be attached as the engine starts: recording turned on while it runs needs a restart. Turned off, the
 	// tracker stays but counts nothing.
@@ -336,14 +429,27 @@ func (e *Instance) Reload(cfg config.Config) (restarted bool, err error) {
 		return false, nil // stopped: takes effect at Start
 	}
 	if same {
-		// Build doesn't depend on the default tunnel, so a change of it lands
-		// here: switch the selector, no restart, no reconnect.
-		return false, selectDefault(e.inst, defaultID(cfg))
+		// Build depends on none of the default tunnel, the final route (the selector and the mode) or the tunnels' resolver (a
+		// live transport), so a change of any lands here: switch them, no restart, no reconnect.
+		if err := selectDefault(e.inst, defaultID(cfg)); err != nil {
+			return false, err
+		}
+		if err := e.applyDNS(cfg.DNS); err != nil {
+			return false, err
+		}
+		return false, e.setMode(cfg.Mode())
+	}
+	if e.guardHold != nil {
+		e.guardHold()
 	}
 	if err := e.stop(); err != nil {
 		return false, err
 	}
-	return true, e.start()
+	err = e.start()
+	if err == nil && e.guardRelease != nil {
+		e.guardRelease()
+	}
+	return true, err
 }
 
 // Stats is what the running engine has carried since it started, and the fastest second since the last call (see Stats). It
@@ -371,16 +477,12 @@ func (e *Instance) Select(id string) error {
 	if !found {
 		return fmt.Errorf("tunnel %q is not in the engine's config", id)
 	}
-	if e.inst != nil {
-		if err := selectDefault(e.inst, id); err != nil {
-			return err
-		}
-	}
-	e.cfg.Default = id
-	e.mu.Lock()
-	e.def = id
-	e.mu.Unlock()
-	return nil
+	// Through reload, not selectDefault alone: the default tunnel decides the final route's DNS (see Build), so a switch can
+	// need a restart.
+	cfg := e.cfg
+	cfg.Default = id
+	_, err := e.reload(cfg)
+	return err
 }
 
 // Test measures how long one request to link (an HTTP or HTTPS URL that answers

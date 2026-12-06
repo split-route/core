@@ -85,6 +85,13 @@ func RouteTest(c config.Config, query string) (RouteResult, error) {
 	}
 	for _, r := range cfg.Route.Rules {
 		switch {
+		case r["clash_mode"] != nil:
+			// The final route is a rule that applies in one mode (Config.Mode); in any other mode it does not exist.
+			if mode, _ := r["clash_mode"].(string); strings.EqualFold(mode, c.Mode()) {
+				res.Kind = "default"
+				res.Action, res.Tunnel = outcome(r)
+				return res, nil
+			}
 		case r["type"] == "logical" || r["client"] != nil || isList(r["protocol"]) || (r["ip_version"] != nil && len(r) > 2):
 			// A list's rule that also looks at the traffic itself (protocol, client, IP version) can't be answered for a name.
 			if !slices.Contains(res.Notes, trafficNote) {

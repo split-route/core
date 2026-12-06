@@ -3,12 +3,10 @@
 package core
 
 import (
-	"context"
 	"strings"
 	"testing"
 
 	box "github.com/sagernet/sing-box"
-	"github.com/sagernet/sing-box/include"
 	"github.com/sagernet/sing-box/option"
 	singjson "github.com/sagernet/sing/common/json"
 	"github.com/split-route/core/config"
@@ -72,7 +70,7 @@ func TestInstanceStartsChainsAndShadowTLS(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			ctx := include.Context(context.Background())
+			ctx, _ := newContext(config.DNS{})
 			var opts option.Options
 			if err := singjson.UnmarshalContext(ctx, built, &opts); err != nil {
 				t.Fatalf("sing-box can't read the tun config: %v", err)
