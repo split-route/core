@@ -49,6 +49,7 @@ type Instance struct {
 	guardHold, guardRelease func()                  // see SetRestartGuard
 	dnsRouter               adapter.DNSRouter       // to drop its cache when the resolver changes
 	pool                    *poolState              // the pool outbound's settings (pool_outbound.go); nil while stopped
+	poolFail                func(id string)         // told when a connection fails through a pool member; kept across restarts
 	dns                     *dnsSettings            // the resolver the tunnels use, swapped live (see dns_live.go); nil while stopped
 	modes                   *clashmode.Manager      // the run-time mode (Config.Mode); nil while stopped
 	flows                   *trafficcontrol.Manager // the connections open, so a change of the final route can end them
@@ -202,6 +203,9 @@ func (e *Instance) start() error {
 	}
 	// sing-box chooses the selector's first member until told otherwise: say which one.
 	e.pool = service.PtrFromContext[poolState](ctx)
+	if e.pool != nil && e.poolFail != nil {
+		e.pool.picker.SetOnFailed(e.poolFail)
+	}
 	if err := e.selectDefault(inst, e.cfg); err != nil {
 		inst.Close()
 		e.pool = nil
@@ -463,6 +467,29 @@ func (e *Instance) reload(cfg config.Config) (restarted bool, err error) {
 		e.guardRelease()
 	}
 	return true, err
+}
+
+// OnPoolFail sets what is told when a connection fails through a member of the auto select pool. It is called from the connection's
+// goroutine, so it must not block.
+func (e *Instance) OnPoolFail(fn func(id string)) {
+	e.life.Lock()
+	defer e.life.Unlock()
+	e.poolFail = fn
+	if e.pool != nil {
+		e.pool.picker.SetOnFailed(fn)
+	}
+}
+
+// Carried is every byte the engine has carried since it started, direct or not, or false while it does not count. Unlike Stats it
+// changes nothing: it can be read as often as wanted.
+func (e *Instance) Carried() (int64, bool) {
+	e.life.Lock()
+	t := e.stats
+	e.life.Unlock()
+	if t == nil || !t.enabled.Load() {
+		return 0, false
+	}
+	return t.directDown.Load() + t.directUp.Load() + t.proxyDown.Load() + t.proxyUp.Load(), true
 }
 
 // Stats is what the running engine has carried since it started, and the fastest second since the last call (see Stats). It

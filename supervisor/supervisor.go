@@ -17,6 +17,7 @@ import (
 	"log"
 	"net/netip"
 	"os"
+	"path/filepath"
 	"slices"
 	"sync"
 	"syscall"
@@ -86,6 +87,8 @@ type Supervisor struct {
 	traffic *trafficLog // what the engine carried, by time (see trafficlog.go)
 	auto    *autoCtl    // auto select: tests the members and moves the default route (auto.go)
 	tests   *testLog
+	hub     *hub        // the events Watch sends (hub.go)
+	exit    *exitCtl    // the address the internet sees, looked up by the service (exitcache.go)
 	latency *latencyCtl // the default tunnel's latency, measured on a schedule (latency.go)
 	bootID  string      // new for every run: the app sends its snapshot when this changes
 
@@ -133,10 +136,15 @@ func New(c Config) (*Supervisor, error) {
 		host:    h,
 		auto:    newAutoCtl(loggedHost{h, tl}),
 		tests:   tl,
+		hub:     newHub(),
 		boot:    newBootstrapPicker(),
 		traffic: newTrafficLog(),
 	}
+	s.traffic.load(filepath.Join(c.WorkDir, "traffic-log.json"))
 	s.latency = newLatencyCtl(latencyMeasurer{s})
+	s.exit = newExitCtl(exitMeasurer{s})
+	s.auto.cachePath = autoCachePath(c.WorkDir)
+	h.poolFail = s.auto.memberFailed
 	return s, nil
 }
 
@@ -153,6 +161,7 @@ func (a *Supervisor) Status() api.Status {
 	s.KillSwitch.Armed, s.KillSwitch.Error = a.ks.Status()
 	s.Auto = a.auto.status()
 	s.Latency = a.latency.status()
+	s.Exit = a.exit.status()
 	s.Tested = a.tests.snapshot()
 	a.mu.Lock()
 	s.AppliedAt, s.Lists = a.appliedAt, append([]api.ListCount{}, a.counts...) // never null: the app decodes an array
@@ -166,6 +175,7 @@ func (a *Supervisor) Traffic(sinceBucket int64) (api.Traffic, bool) {
 	if !a.host.recording() {
 		return api.Traffic{}, false
 	}
+	a.traffic.ack(sinceBucket)
 	return api.Traffic{Buckets: a.traffic.since(sinceBucket), Session: a.traffic.currentSession(a.host.connectedSince())}, true
 }
 
@@ -187,8 +197,10 @@ func (a *Supervisor) Logs() []string { return a.host.logLines() }
 func (a *Supervisor) Run(ctx context.Context) error {
 	defer a.host.close() // the engine's tun goes away with the supervisor
 	go a.recordTraffic(ctx)
+	go a.watch(ctx)
 	go a.auto.run(ctx)
 	go a.latency.loop(ctx)
+	go a.exit.loop(ctx)
 	a.ks.Restore()
 	if a.host.sysDNS != nil {
 		a.host.sysDNS.Restore()

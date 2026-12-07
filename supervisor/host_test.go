@@ -32,6 +32,16 @@ type fakeEngine struct {
 	testErrs  map[string]error         // tunnel ID → the error its request fails with
 	tests     map[string]time.Duration // tunnel ID → how long its request takes; absent: no answer
 	fetched   map[string][]byte        // address → the body Fetch returns
+	hang      chan struct{}            // a test with no answer waits on this instead of its context (a deaf dial)
+	poolFail  func(string)             // what OnPoolFail was given
+	carriedN  int64                    // what Carried reports
+}
+
+func (e *fakeEngine) OnPoolFail(fn func(string)) { e.mu.Lock(); e.poolFail = fn; e.mu.Unlock() }
+func (e *fakeEngine) Carried() (int64, bool) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.carriedN, e.carriedN > 0
 }
 
 func (e *fakeEngine) Start() error {
@@ -62,16 +72,22 @@ func (e *fakeEngine) Stats() (status.Stats, bool) {
 }
 func (e *fakeEngine) Test(ctx context.Context, id, link string) (time.Duration, error) {
 	e.mu.Lock()
-	defer e.mu.Unlock()
 	if e.testLinks == nil {
 		e.testLinks = map[string]string{}
 	}
 	e.testLinks[id] = link
-	if err, ok := e.testErrs[id]; ok {
+	err, hasErr := e.testErrs[id]
+	d, hasD := e.tests[id]
+	e.mu.Unlock() // not held while waiting: another test must be able to answer
+	if hasErr {
 		return 0, err
 	}
-	if d, ok := e.tests[id]; ok {
+	if hasD {
 		return d, nil
+	}
+	if e.hang != nil {
+		<-e.hang
+		return 0, errors.New("released")
 	}
 	<-ctx.Done() // no answer: the host's timeout ends it
 	return 0, ctx.Err()

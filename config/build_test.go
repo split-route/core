@@ -766,3 +766,23 @@ func TestPoolDoesNotChangeTheBuild(t *testing.T) {
 		}
 	}
 }
+
+// Auto select moves a pooled anchor for speed too: the config must not change with the default tunnel, or every move would restart
+// the engine and cut every connection.
+func TestMovingThePooledDefaultDoesNotChangeTheBuild(t *testing.T) {
+	c := baseConfig(t)
+	c.Pool = &Pool{Strategy: "sticky", Members: []string{"office", "home"}}
+	c.Default = "office"
+	a, err := Build(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.Default = "home"
+	b, err := Build(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(a) != string(b) {
+		t.Error("the default tunnel changed the built config: an anchor move would restart the engine")
+	}
+}

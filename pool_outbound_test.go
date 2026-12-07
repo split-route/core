@@ -90,7 +90,7 @@ func newTestPool(strategy string, fails map[string]bool, ids ...string) (*poolOu
 }
 
 func TestPoolDialsTheNextServerWhenOneFails(t *testing.T) {
-	p, dialed := newTestPool("consistent_hash", map[string]bool{"a": true, "b": true}, "a", "b", "c")
+	p, dialed := newTestPool("sticky", map[string]bool{"a": true, "b": true}, "a", "b", "c")
 	for range 4 {
 		c, err := p.DialContext(context.Background(), "tcp", M.ParseSocksaddr("example.com:443"))
 		if err != nil {

@@ -47,7 +47,7 @@ type Config struct {
 	// name no tunnel. Empty: the first tunnel.
 	Default string `json:"default,omitempty"`
 	// Pool, when set, spreads the connections that go to the default tunnel over these tunnels, one connection at a time (auto select's
-	// round robin, consistent hash and sticky kinds). Default stays a real tunnel: it is the one status and tests refer to. Not part
+	// round robin and sticky kinds). Default stays a real tunnel: it is the one status and tests refer to. Not part
 	// of Build's output: it is applied while the engine runs.
 	Pool *Pool `json:"pool,omitempty"`
 	// Final is where traffic that no list matches goes. The zero value is the
@@ -301,7 +301,7 @@ func (c Config) Validate() error {
 	}
 	if p := c.Pool; p != nil {
 		switch p.Strategy {
-		case "round_robin", "consistent_hash", "sticky":
+		case "round_robin", "sticky":
 		default:
 			return fmt.Errorf("pool: unknown strategy %q", p.Strategy)
 		}
@@ -650,7 +650,7 @@ func HasEndpoint(name string) bool { return protocols[name].endpoint }
 
 // Pool is a set of tunnels that share the default route, one connection at a time.
 type Pool struct {
-	Strategy string   `json:"strategy"`          // round_robin, consistent_hash or sticky
+	Strategy string   `json:"strategy"`          // round_robin or sticky
 	Members  []string `json:"members"`           // tunnel IDs
 	TTLSec   int      `json:"ttl_sec,omitempty"` // sticky: how long a site keeps its server; 0 is ten minutes
 }

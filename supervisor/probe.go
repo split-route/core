@@ -62,6 +62,11 @@ func tunnelEndpoint(t api.TunnelSpec) (config.Endpoint, error) {
 
 // probe runs a TCP or ping test on each tunnel, a few at a time.
 func (a *Supervisor) probe(ids []string, o api.TestOptions) map[string]api.TestResult {
+	return a.probeCtx(context.Background(), ids, o, nil)
+}
+
+// probeCtx is probe with each result handed to each as it is ready; see host.testCtx for what a cancelled ctx drops.
+func (a *Supervisor) probeCtx(parent context.Context, ids []string, o api.TestOptions, each func(string, api.TestResult)) map[string]api.TestResult {
 	timeout := o.Timeout(a.host.testTimeout)
 	a.mu.Lock()
 	eps := a.endpoints
@@ -94,18 +99,32 @@ func (a *Supervisor) probe(ids []string, o api.TestOptions) map[string]api.TestR
 			mu.Lock()
 			out[id] = api.TestResult{Error: fail}
 			mu.Unlock()
+			if each != nil {
+				each(id, out[id])
+			}
 			continue
 		}
 		wg.Add(1)
-		sem <- struct{}{}
+		select {
+		case sem <- struct{}{}:
+		case <-parent.Done():
+			wg.Done()
+			continue
+		}
 		go func() {
 			defer func() { <-sem; wg.Done() }()
-			ctx, cancel := context.WithTimeout(context.Background(), timeout)
+			ctx, cancel := context.WithTimeout(parent, timeout)
 			defer cancel()
 			r := probeOne(ctx, a.net, o.Method, ep, bound, bootstrap)
+			if parent.Err() != nil {
+				return
+			}
 			mu.Lock()
 			out[id] = r
 			mu.Unlock()
+			if each != nil {
+				each(id, r)
+			}
 		}()
 	}
 	wg.Wait()

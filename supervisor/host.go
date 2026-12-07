@@ -97,6 +97,7 @@ type view struct {
 //   - The API answers from the engine's Status; events only prompt a re-read.
 type host struct {
 	newEngine   engineFactory
+	poolFail    func(id string) // told when a connection fails through a member of the auto select pool; set before the engine starts
 	workDir     string
 	settle      time.Duration
 	testTimeout time.Duration
@@ -687,6 +688,9 @@ func (h *host) runLocked(cfg config.Config) error {
 		if err != nil {
 			return err
 		}
+		if p, ok := e.(interface{ OnPoolFail(func(string)) }); ok && h.poolFail != nil {
+			p.OnPoolFail(h.poolFail)
+		}
 		if err := e.Start(); err != nil {
 			e.Close()
 			return err
@@ -902,6 +906,27 @@ func (h *host) tunnelsRunning() bool {
 	return len(h.wanted) > 0
 }
 
+// note adds a line to the log (auto select's decisions).
+func (h *host) note(msg string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.logs = append(h.logs, msg)
+	if len(h.logs) > logLines {
+		h.logs = append(h.logs[:0], h.logs[len(h.logs)-logLines:]...)
+	}
+}
+
+// carried is the bytes the engine has carried (a total that only grows while it runs), or false while it is stopped or not counting.
+func (h *host) carried() (int64, bool) {
+	h.mu.Lock()
+	eng := h.eng
+	h.mu.Unlock()
+	if c, ok := eng.(interface{ Carried() (int64, bool) }); ok {
+		return c.Carried()
+	}
+	return 0, false
+}
+
 func (h *host) logLines() []string {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -932,6 +957,13 @@ const (
 // (its endpoint dials like an outbound). A tunnel that isn't loaded says so: an OpenVPN
 // tunnel no list names is never started just to be tested, it would open a session.
 func (h *host) test(ids []string, o api.TestOptions) map[string]api.TestResult {
+	return h.testCtx(context.Background(), ids, o, nil)
+}
+
+// testCtx is test with each result handed to each (when not nil) as it is ready. When ctx ends, the tests not finished are
+// dropped: not in the result, not given to each. A cancelled request says nothing about the server, so it must never look like a
+// timeout.
+func (h *host) testCtx(parent context.Context, ids []string, o api.TestOptions, each func(string, api.TestResult)) map[string]api.TestResult {
 	timeout := o.Timeout(h.testTimeout)
 	h.mu.Lock()
 	eng := h.eng
@@ -960,15 +992,46 @@ func (h *host) test(ids []string, o api.TestOptions) map[string]api.TestResult {
 			mu.Lock()
 			out[id] = api.TestResult{Error: why}
 			mu.Unlock()
+			if each != nil {
+				each(id, out[id])
+			}
 			continue
 		}
 		wg.Add(1)
-		sem <- struct{}{}
+		select {
+		case sem <- struct{}{}:
+		case <-parent.Done():
+			wg.Done()
+			continue
+		}
 		go func() {
 			defer func() { <-sem; wg.Done() }()
-			ctx, cancel := context.WithTimeout(context.Background(), timeout)
+			ctx, cancel := context.WithTimeout(parent, timeout)
 			defer cancel()
-			d, err := eng.Test(ctx, id, link)
+			// An engine whose dial ignores its deadline (a native library may) must not hold the run for good: after three times the
+			// timeout, and two seconds, the test counts as failed and the run goes on (the stray call ends when the engine lets go).
+			type answer struct {
+				d   time.Duration
+				err error
+			}
+			got := make(chan answer, 1)
+			go func() {
+				d, err := eng.Test(ctx, id, link)
+				got <- answer{d, err}
+			}()
+			var d time.Duration
+			var err error
+			select {
+			case r := <-got:
+				d, err = r.d, r.err
+			case <-time.After(3*timeout + 2*time.Second):
+				err = context.DeadlineExceeded
+			case <-parent.Done():
+				return
+			}
+			if parent.Err() != nil {
+				return
+			}
 			r := api.TestResult{MS: int(d.Milliseconds())}
 			if err != nil {
 				r = testFailure(ctx, err)
@@ -976,6 +1039,9 @@ func (h *host) test(ids []string, o api.TestOptions) map[string]api.TestResult {
 			mu.Lock()
 			out[id] = r
 			mu.Unlock()
+			if each != nil {
+				each(id, r)
+			}
 		}()
 	}
 	wg.Wait()

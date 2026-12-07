@@ -132,8 +132,18 @@ func exitIPv4(eng Engine) (api.ExitIP, error) {
 	return out, nil
 }
 
-// ExitIP asks for the address the internet sees through the selected server, and its country.
+// ExitIP asks for the address the internet sees through the selected server, and its country; an answer is kept for the status.
 func (a *Supervisor) ExitIP() (api.ExitIP, error) {
+	tunnel := a.host.defaultTunnel()
+	e, err := a.lookupExit()
+	if err == nil {
+		a.exit.note(tunnel, e)
+	}
+	return e, err
+}
+
+// lookupExit is the lookup itself.
+func (a *Supervisor) lookupExit() (api.ExitIP, error) {
 	a.host.mu.Lock()
 	eng := a.host.eng
 	v4 := a.host.blockIPv6

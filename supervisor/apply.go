@@ -6,13 +6,17 @@
 package supervisor
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"log"
+	"maps"
+	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/split-route/core/config"
@@ -450,6 +454,31 @@ func (a *Supervisor) Test(ids []string, o api.TestOptions) map[string]api.TestRe
 	a.tests.add(ids, res, o)
 	a.auto.observe(ids, res, o)
 	return res
+}
+
+// TestStream is Test with each result handed to emit as it is ready, and recorded at once. Cancelling ctx drops the tests not
+// finished: they are not recorded, and auto select never hears of them (a cancelled test is not a miss).
+func (a *Supervisor) TestStream(ctx context.Context, ids []string, o api.TestOptions, emit func(string, api.TestResult)) {
+	var mu sync.Mutex
+	done := map[string]api.TestResult{}
+	each := func(id string, r api.TestResult) {
+		one := map[string]api.TestResult{id: r}
+		a.tests.add([]string{id}, one, o)
+		mu.Lock()
+		done[id] = r
+		mu.Unlock()
+		emit(id, r)
+	}
+	if o.Method == api.TestTCP || o.Method == api.TestICMP {
+		a.probeCtx(ctx, ids, o, each)
+		return
+	}
+	a.host.testCtx(ctx, ids, o, each)
+	mu.Lock()
+	defer mu.Unlock()
+	if len(done) > 0 {
+		a.auto.observe(slices.Collect(maps.Keys(done)), done, o)
+	}
 }
 
 // Answer gives a running tunnel the credentials of a challenge it is waiting for.

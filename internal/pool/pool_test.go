@@ -26,8 +26,8 @@ func TestRoundRobinGoesThroughEveryMemberInTurn(t *testing.T) {
 	}
 }
 
-func TestConsistentHashKeepsASiteOnItsServer(t *testing.T) {
-	p, _ := picker(ConsistentHash, "a", "b", "c", "d")
+func TestStickyHashKeepsASiteOnItsServer(t *testing.T) {
+	p, _ := picker(Sticky, "a", "b", "c", "d")
 	first := map[string]string{}
 	for i := 0; i < 50; i++ {
 		k := fmt.Sprint("site", i, ".example")
@@ -47,14 +47,14 @@ func TestConsistentHashKeepsASiteOnItsServer(t *testing.T) {
 	}
 }
 
-func TestConsistentHashMovesFewKeysWhenAServerIsAdded(t *testing.T) {
-	p, _ := picker(ConsistentHash, "a", "b", "c", "d")
+func TestStickyHashMovesFewKeysWhenAServerIsAdded(t *testing.T) {
+	p, _ := picker(Sticky, "a", "b", "c", "d")
 	before := map[string]string{}
 	for i := 0; i < 400; i++ {
 		k := fmt.Sprint("k", i)
 		before[k] = p.Order(k)[0]
 	}
-	p.Set(ConsistentHash, []string{"a", "b", "c", "d", "e"}, 0)
+	p.Set(Sticky, []string{"a", "b", "c", "d", "e"}, 0)
 	moved := 0
 	for k, was := range before {
 		if p.Order(k)[0] != was {
@@ -67,8 +67,8 @@ func TestConsistentHashMovesFewKeysWhenAServerIsAdded(t *testing.T) {
 }
 
 func TestOrderIgnoresTheOrderTheMembersWereGiven(t *testing.T) {
-	a, _ := picker(ConsistentHash, "a", "b", "c")
-	b, _ := picker(ConsistentHash, "c", "a", "b")
+	a, _ := picker(Sticky, "a", "b", "c")
+	b, _ := picker(Sticky, "c", "a", "b")
 	for i := 0; i < 20; i++ {
 		k := fmt.Sprint("k", i)
 		if a.Order(k)[0] != b.Order(k)[0] {
@@ -155,5 +155,19 @@ func TestKeyOf(t *testing.T) {
 		if got := KeyOf(in, "1.2.3.4"); got != want {
 			t.Errorf("%q: %q, want %q", in, got, want)
 		}
+	}
+}
+
+func TestFailedTellsTheWatcherAfterLettingGoOfTheLock(t *testing.T) {
+	p := New()
+	p.Set(Sticky, []string{"a", "b"}, 0)
+	var told []string
+	p.SetOnFailed(func(m string) {
+		told = append(told, m)
+		p.Order("k") // takes the lock again: it must not be held while the watcher is told
+	})
+	p.Failed("b")
+	if len(told) != 1 || told[0] != "b" {
+		t.Fatalf("told %v", told)
 	}
 }

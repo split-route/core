@@ -82,19 +82,26 @@ func TestGamingScoreCountsJitter(t *testing.T) {
 
 // fakeAutoHost answers tests from a table and records the moves.
 type fakeAutoHost struct {
-	mu      sync.Mutex
-	off     bool
-	ms      map[string]int // 0 or absent: fails
-	tested  [][]string
-	moved   []string
-	refuse  bool
-	onTest  func()
-	lastURL string
-	pool    *config.Pool
-	pools   int // how many times the pool changed hands
+	mu       sync.Mutex
+	off      bool
+	ms       map[string]int // 0 or absent: fails
+	tested   [][]string
+	moved    []string
+	refuse   bool
+	onTest   func()
+	lastURL  string
+	bytes    int64
+	counting bool
+	notes    []string
+	pool     *config.Pool
+	pools    int // how many times the pool changed hands
 }
 
-func (f *fakeAutoHost) ready() bool { f.mu.Lock(); defer f.mu.Unlock(); return !f.off }
+func (f *fakeAutoHost) ready() bool            { f.mu.Lock(); defer f.mu.Unlock(); return !f.off }
+func (f *fakeAutoHost) carried() (int64, bool) { return f.bytes, f.counting }
+
+func (f *fakeAutoHost) note(msg string) { f.notes = append(f.notes, msg) }
+
 func (f *fakeAutoHost) test(ids []string, o api.TestOptions) map[string]api.TestResult {
 	if f.onTest != nil {
 		f.onTest()
@@ -135,6 +142,7 @@ func (f *fakeAutoHost) set(id string, ms int) { f.mu.Lock(); f.ms[id] = ms; f.mu
 func newAutoFixture(strategy string) (*autoCtl, *fakeAutoHost, *time.Time) {
 	f := &fakeAutoHost{ms: map[string]int{"a": 200, "b": 90, "c": 150}}
 	c := newAutoCtl(f)
+	c.netSig = nil // the machine's own network says nothing here
 	clock := time.Unix(1_700_000_000, 0)
 	c.now = func() time.Time { return clock }
 	c.configure(&api.AutoSpec{Strategy: strategy, Members: []string{"a", "b", "c"}}, "a")
@@ -352,6 +360,11 @@ func TestAutoPooledStrategyPushesTheActiveSetAndKeepsItsAnchor(t *testing.T) {
 	f.set("b", 0)
 	*clock = clock.Add(autoDefaultInterval + time.Minute)
 	c.tick()
+	if len(f.pool.Members) != 3 || len(c.status().Active) != 3 {
+		t.Fatalf("one bad pass changed the set: %v", f.pool.Members) // held, and the pass runs again soon
+	}
+	*clock = clock.Add(autoRecheck)
+	c.tick()
 	for _, m := range f.pool.Members {
 		if m == "b" {
 			t.Fatalf("a failed member stayed in the pool: %v", f.pool.Members)
@@ -386,7 +399,7 @@ func TestAutoPooledSpecRemovedOrSwitchedToSingleReleasesThePool(t *testing.T) {
 	if f.pool != nil {
 		t.Fatalf("a single-server strategy left a pool: %+v", f.pool)
 	}
-	c2, f2, _ := newAutoFixture(api.AutoConsistentHash)
+	c2, f2, _ := newAutoFixture(api.AutoSticky)
 	c2.tick()
 	c2.configure(nil, "a")
 	if f2.pool != nil {
@@ -406,7 +419,7 @@ func TestAutoNonPooledNeverTouchesThePool(t *testing.T) {
 func TestApplyAutoPooledSendsThePoolToTheEngine(t *testing.T) {
 	a, f := testApp(t)
 	s := api.Snapshot{VPN: true, Selected: "t1", Tunnels: []api.TunnelSpec{proxy("t1", "Alpha"), proxy("t2", "Beta"), proxy("t3", "Gamma")},
-		Auto: &api.AutoSpec{Strategy: api.AutoConsistentHash, Members: []string{"t1", "t2", "t3"}}}
+		Auto: &api.AutoSpec{Strategy: api.AutoSticky, Members: []string{"t1", "t2", "t3"}}}
 	if err := a.Apply(s); err != nil {
 		t.Fatal(err)
 	}
@@ -415,7 +428,8 @@ func TestApplyAutoPooledSendsThePoolToTheEngine(t *testing.T) {
 	e.tests = map[string]time.Duration{"t1": 300 * time.Millisecond, "t2": 40 * time.Millisecond, "t3": 90 * time.Millisecond}
 	a.auto.tick()
 	c := applied(t, a, f)
-	if c.Pool == nil || len(c.Pool.Members) != 3 || c.Pool.Strategy != api.AutoConsistentHash || c.Default != "t1" {
+	// t1 (300 ms) is more than twice the fastest (40 ms, counted as 100): it is left out of the pool, and the anchor moves to the best.
+	if c.Pool == nil || len(c.Pool.Members) != 2 || c.Pool.Strategy != api.AutoSticky || c.Default != "t2" {
 		t.Fatalf("config %+v pool %+v", c, c.Pool)
 	}
 	if !a.Status().Auto.Pooled {
@@ -429,4 +443,25 @@ func TestApplyAutoPooledSendsThePoolToTheEngine(t *testing.T) {
 		t.Fatalf("pool stayed: %+v", c.Pool)
 	}
 	_ = e
+}
+
+func TestAutoShortFullPassTestsTheFailuresOnceMoreAndKeepsWhatAnswers(t *testing.T) {
+	c, f, clock := newAutoFixture(api.AutoRoundRobin)
+	f.set("b", 0) // a timeout in a busy moment: b answers again at the retest
+	var seen int
+	f.onTest = func() {
+		seen++
+		if seen == 2 {
+			f.set("b", 90)
+		}
+	}
+	c.tick()
+	if got := len(c.status().Active); got != 2 {
+		t.Fatalf("after the first pass: %v", c.status().Active)
+	}
+	*clock = clock.Add(autoRecheck)
+	c.tick()
+	if got := len(c.status().Active); got != 3 {
+		t.Fatalf("the retest did not bring b back: %v", c.status().Active)
+	}
 }

@@ -40,6 +40,8 @@ const (
 	Supervisor_RunLatency_FullMethodName      = "/splitroute.v1.Supervisor/RunLatency"
 	Supervisor_Restart_FullMethodName         = "/splitroute.v1.Supervisor/Restart"
 	Supervisor_LegacyExport_FullMethodName    = "/splitroute.v1.Supervisor/LegacyExport"
+	Supervisor_Watch_FullMethodName           = "/splitroute.v1.Supervisor/Watch"
+	Supervisor_TestStream_FullMethodName      = "/splitroute.v1.Supervisor/TestStream"
 )
 
 // SupervisorClient is the client API for Supervisor service.
@@ -60,6 +62,13 @@ type SupervisorClient interface {
 	// Restart makes the service exit so its supervisor (launchd, systemd) starts the updated binary.
 	Restart(ctx context.Context, in *RestartRequest, opts ...grpc.CallOption) (*RestartResponse, error)
 	LegacyExport(ctx context.Context, in *LegacyExportRequest, opts ...grpc.CallOption) (*LegacyState, error)
+	// Watch (API rev 34) is the service's events: the whole status first, then again after every change, the per-second speeds while
+	// recording, and a heartbeat every few seconds. It ends when the service restarts or the client falls behind; the client
+	// subscribes again and gets the whole status again, so nothing is replayed. The unary calls stay: Status is always the truth.
+	Watch(ctx context.Context, in *WatchRequest, opts ...grpc.CallOption) (grpc.ServerStreamingClient[WatchEvent], error)
+	// TestStream (API rev 34) is Test with each result sent as it is ready. Cancelling the call stops the rest of the run, and
+	// what was cancelled is neither sent nor recorded.
+	TestStream(ctx context.Context, in *TestStreamRequest, opts ...grpc.CallOption) (grpc.ServerStreamingClient[TestEvent], error)
 }
 
 type supervisorClient struct {
@@ -190,6 +199,44 @@ func (c *supervisorClient) LegacyExport(ctx context.Context, in *LegacyExportReq
 	return out, nil
 }
 
+func (c *supervisorClient) Watch(ctx context.Context, in *WatchRequest, opts ...grpc.CallOption) (grpc.ServerStreamingClient[WatchEvent], error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	stream, err := c.cc.NewStream(ctx, &Supervisor_ServiceDesc.Streams[0], Supervisor_Watch_FullMethodName, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	x := &grpc.GenericClientStream[WatchRequest, WatchEvent]{ClientStream: stream}
+	if err := x.ClientStream.SendMsg(in); err != nil {
+		return nil, err
+	}
+	if err := x.ClientStream.CloseSend(); err != nil {
+		return nil, err
+	}
+	return x, nil
+}
+
+// This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
+type Supervisor_WatchClient = grpc.ServerStreamingClient[WatchEvent]
+
+func (c *supervisorClient) TestStream(ctx context.Context, in *TestStreamRequest, opts ...grpc.CallOption) (grpc.ServerStreamingClient[TestEvent], error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	stream, err := c.cc.NewStream(ctx, &Supervisor_ServiceDesc.Streams[1], Supervisor_TestStream_FullMethodName, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	x := &grpc.GenericClientStream[TestStreamRequest, TestEvent]{ClientStream: stream}
+	if err := x.ClientStream.SendMsg(in); err != nil {
+		return nil, err
+	}
+	if err := x.ClientStream.CloseSend(); err != nil {
+		return nil, err
+	}
+	return x, nil
+}
+
+// This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
+type Supervisor_TestStreamClient = grpc.ServerStreamingClient[TestEvent]
+
 // SupervisorServer is the server API for Supervisor service.
 // All implementations must embed UnimplementedSupervisorServer
 // for forward compatibility.
@@ -208,6 +255,13 @@ type SupervisorServer interface {
 	// Restart makes the service exit so its supervisor (launchd, systemd) starts the updated binary.
 	Restart(context.Context, *RestartRequest) (*RestartResponse, error)
 	LegacyExport(context.Context, *LegacyExportRequest) (*LegacyState, error)
+	// Watch (API rev 34) is the service's events: the whole status first, then again after every change, the per-second speeds while
+	// recording, and a heartbeat every few seconds. It ends when the service restarts or the client falls behind; the client
+	// subscribes again and gets the whole status again, so nothing is replayed. The unary calls stay: Status is always the truth.
+	Watch(*WatchRequest, grpc.ServerStreamingServer[WatchEvent]) error
+	// TestStream (API rev 34) is Test with each result sent as it is ready. Cancelling the call stops the rest of the run, and
+	// what was cancelled is neither sent nor recorded.
+	TestStream(*TestStreamRequest, grpc.ServerStreamingServer[TestEvent]) error
 	mustEmbedUnimplementedSupervisorServer()
 }
 
@@ -253,6 +307,12 @@ func (UnimplementedSupervisorServer) Restart(context.Context, *RestartRequest) (
 }
 func (UnimplementedSupervisorServer) LegacyExport(context.Context, *LegacyExportRequest) (*LegacyState, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method LegacyExport not implemented")
+}
+func (UnimplementedSupervisorServer) Watch(*WatchRequest, grpc.ServerStreamingServer[WatchEvent]) error {
+	return status.Errorf(codes.Unimplemented, "method Watch not implemented")
+}
+func (UnimplementedSupervisorServer) TestStream(*TestStreamRequest, grpc.ServerStreamingServer[TestEvent]) error {
+	return status.Errorf(codes.Unimplemented, "method TestStream not implemented")
 }
 func (UnimplementedSupervisorServer) mustEmbedUnimplementedSupervisorServer() {}
 func (UnimplementedSupervisorServer) testEmbeddedByValue()                    {}
@@ -491,6 +551,28 @@ func _Supervisor_LegacyExport_Handler(srv interface{}, ctx context.Context, dec 
 	return interceptor(ctx, in, info, handler)
 }
 
+func _Supervisor_Watch_Handler(srv interface{}, stream grpc.ServerStream) error {
+	m := new(WatchRequest)
+	if err := stream.RecvMsg(m); err != nil {
+		return err
+	}
+	return srv.(SupervisorServer).Watch(m, &grpc.GenericServerStream[WatchRequest, WatchEvent]{ServerStream: stream})
+}
+
+// This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
+type Supervisor_WatchServer = grpc.ServerStreamingServer[WatchEvent]
+
+func _Supervisor_TestStream_Handler(srv interface{}, stream grpc.ServerStream) error {
+	m := new(TestStreamRequest)
+	if err := stream.RecvMsg(m); err != nil {
+		return err
+	}
+	return srv.(SupervisorServer).TestStream(m, &grpc.GenericServerStream[TestStreamRequest, TestEvent]{ServerStream: stream})
+}
+
+// This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
+type Supervisor_TestStreamServer = grpc.ServerStreamingServer[TestEvent]
+
 // Supervisor_ServiceDesc is the grpc.ServiceDesc for Supervisor service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -547,7 +629,18 @@ var Supervisor_ServiceDesc = grpc.ServiceDesc{
 			Handler:    _Supervisor_LegacyExport_Handler,
 		},
 	},
-	Streams:  []grpc.StreamDesc{},
+	Streams: []grpc.StreamDesc{
+		{
+			StreamName:    "Watch",
+			Handler:       _Supervisor_Watch_Handler,
+			ServerStreams: true,
+		},
+		{
+			StreamName:    "TestStream",
+			Handler:       _Supervisor_TestStream_Handler,
+			ServerStreams: true,
+		},
+	},
 	Metadata: "splitroute/v1/supervisor.proto",
 }
 

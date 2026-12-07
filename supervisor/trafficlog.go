@@ -2,6 +2,9 @@ package supervisor
 
 import (
 	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
 	"sort"
 	"sync"
 	"time"
@@ -12,7 +15,11 @@ import (
 
 // The traffic log: while recording is on, the service adds what the engine carries to 5-minute buckets, with the time they
 // happened, and keeps the last 92 days in memory only (nothing is written to disk). The app asks for the buckets after the last
-// one it stored, so a period the app was closed arrives as the buckets it was, not as one lump. A service restart empties the log.
+// one it stored, so a period the app was closed arrives as the buckets it was, not as one lump.
+//
+// What the app has not fetched yet is kept in a file (traffic-log.json in the work directory), so a service restart or a killed
+// process loses at most the last half minute. Asking from bucket N says the app has stored everything before N: those buckets are
+// dropped, from memory and from the file. The file therefore holds only what the app still has to fetch.
 
 const (
 	trafficBucketSeconds = 300
@@ -21,6 +28,9 @@ const (
 
 // speedKeep is how many one-second samples are kept (two minutes).
 const speedKeep = 120
+
+// trafficSaveEvery is how often changed buckets are written to the file.
+const trafficSaveEvery = 30 * time.Second
 
 type trafficLog struct {
 	mu      sync.Mutex
@@ -32,6 +42,8 @@ type trafficLog struct {
 	// zero instead of carrying a shared 5-minute bucket's earlier bytes.
 	session      api.TrafficSession
 	sessionSince time.Time
+	path         string // where the buckets the app has not fetched are kept; "" keeps nothing
+	dirty        bool   // the buckets differ from the file
 }
 
 func newTrafficLog() *trafficLog { return &trafficLog{buckets: map[int64]*api.TrafficBucket{}} }
@@ -54,6 +66,7 @@ func (l *trafficLog) add(now time.Time, st status.Stats, connected time.Time) {
 		b = &api.TrafficBucket{Bucket: bucketOf(now)}
 		l.buckets[b.Bucket] = b
 	}
+	l.dirty = l.dirty || d(st.DirectDown, prev.DirectDown)+d(st.DirectUp, prev.DirectUp)+d(st.ProxyDown, prev.ProxyDown)+d(st.ProxyUp, prev.ProxyUp) > 0
 	b.DirectDown += d(st.DirectDown, prev.DirectDown)
 	b.DirectUp += d(st.DirectUp, prev.DirectUp)
 	b.ProxyDown += d(st.ProxyDown, prev.ProxyDown)
@@ -121,6 +134,71 @@ func (l *trafficLog) since(bucket int64) []api.TrafficBucket {
 	return out
 }
 
+// ack drops the buckets before `bucket`: the app asked from there, so it has stored them.
+func (l *trafficLog) ack(bucket int64) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for n := range l.buckets {
+		if n < bucket {
+			delete(l.buckets, n)
+			l.dirty = true
+		}
+	}
+}
+
+// load reads the file written by an earlier run into the (empty) log. A missing or unreadable file is an empty log.
+func (l *trafficLog) load(path string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.path = path
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return
+	}
+	var in []api.TrafficBucket
+	if json.Unmarshal(b, &in) != nil {
+		return
+	}
+	cutoff := bucketOf(time.Now().Add(-trafficKeep))
+	for _, x := range in {
+		if x.Bucket >= cutoff && l.buckets[x.Bucket] == nil {
+			x := x
+			l.buckets[x.Bucket] = &x
+		}
+	}
+}
+
+// save writes the buckets to the file when they changed: to a temporary file, then renamed over it, so a crash leaves the old one.
+func (l *trafficLog) save() {
+	l.mu.Lock()
+	if l.path == "" || !l.dirty {
+		l.mu.Unlock()
+		return
+	}
+	out := make([]api.TrafficBucket, 0, len(l.buckets))
+	for _, b := range l.buckets {
+		out = append(out, *b)
+	}
+	path := l.path
+	l.dirty = false
+	l.mu.Unlock()
+	sort.Slice(out, func(i, j int) bool { return out[i].Bucket < out[j].Bucket })
+	b, err := json.Marshal(out)
+	if err == nil {
+		tmp := path + ".tmp"
+		if err = os.MkdirAll(filepath.Dir(path), 0o700); err == nil {
+			if err = os.WriteFile(tmp, b, 0o600); err == nil {
+				err = os.Rename(tmp, path)
+			}
+		}
+	}
+	if err != nil { // written again at the next save
+		l.mu.Lock()
+		l.dirty = true
+		l.mu.Unlock()
+	}
+}
+
 // prune forgets what is older than the 92 days.
 func (l *trafficLog) prune(now time.Time) {
 	cutoff := bucketOf(now.Add(-trafficKeep))
@@ -138,14 +216,19 @@ func (l *trafficLog) prune(now time.Time) {
 func (a *Supervisor) recordTraffic(ctx context.Context) {
 	tick := time.NewTicker(time.Second)
 	defer tick.Stop()
-	pruned := time.Now()
+	pruned, saved := time.Now(), time.Now()
 	for {
 		select {
 		case <-ctx.Done():
+			a.traffic.save()
 			return
 		case now := <-tick.C:
 			if st, ok := a.host.engineStats(); ok {
 				a.traffic.add(now, st, a.host.connectedSince())
+			}
+			if now.Sub(saved) >= trafficSaveEvery {
+				a.traffic.save()
+				saved = now
 			}
 			if now.Sub(pruned) > time.Hour {
 				a.traffic.prune(now)

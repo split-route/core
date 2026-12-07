@@ -7,6 +7,8 @@
 package api
 
 import (
+	"context"
+
 	"github.com/split-route/core/config"
 )
 
@@ -43,4 +45,24 @@ type Backend interface {
 	Traffic(sinceBucket int64) (Traffic, bool)
 	// Speeds are the per-second rates the service saw after `sinceMS`, oldest first (the last two minutes at most).
 	Speeds(sinceMS int64) []SpeedSample
+}
+
+// Event is one thing Watch carries: the whole status after a change, or one speed sample.
+type Event struct {
+	Status *Status
+	Speed  *SpeedSample
+}
+
+// Watcher is what a backend needs for Watch (API rev 34). A backend without it answers Unimplemented and the app polls.
+type Watcher interface {
+	// Subscribe returns the events from now on, and a cancel that ends the subscription (safe to call twice). The channel is
+	// closed when the subscriber falls behind: it then subscribes again and reads the status afresh.
+	Subscribe() (events <-chan Event, cancel func())
+}
+
+// TestStreamer is what a backend needs for TestStream (API rev 34).
+type TestStreamer interface {
+	// TestStream is Test with each result handed to emit as it is ready (emit may be called from several goroutines). When ctx
+	// ends, the tests not finished are dropped: neither emitted nor recorded.
+	TestStream(ctx context.Context, ids []string, o TestOptions, emit func(id string, r TestResult))
 }

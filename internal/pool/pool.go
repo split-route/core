@@ -1,6 +1,6 @@
 // Package pool decides which tunnel carries each new connection, for the per-connection kinds of auto select: round robin (each
-// connection takes the next server), consistent hash (the same site always takes the same server while the set stands) and sticky
-// (a site keeps the server it was given for a while). It has no engine in it: the engine's outbound (core/pool_outbound.go) asks it
+// connection takes the next server) and sticky (a site is hashed onto a server, and keeps the one it was given for a while, so a
+// failover or a change of the set does not move it). It has no engine in it: the engine's outbound (core/pool_outbound.go) asks it
 // for an order of servers to try and tells it how each try ended.
 package pool
 
@@ -14,9 +14,8 @@ import (
 )
 
 const (
-	RoundRobin     = "round_robin"
-	ConsistentHash = "consistent_hash"
-	Sticky         = "sticky"
+	RoundRobin = "round_robin"
+	Sticky     = "sticky"
 
 	// DefaultTTL is how long a sticky site keeps its server without being used again.
 	DefaultTTL = 10 * time.Minute
@@ -27,7 +26,7 @@ const (
 )
 
 // Known says whether s is a per-connection strategy.
-func Known(s string) bool { return s == RoundRobin || s == ConsistentHash || s == Sticky }
+func Known(s string) bool { return s == RoundRobin || s == Sticky }
 
 type entry struct {
 	key    string
@@ -47,6 +46,14 @@ type Picker struct {
 	bad      map[string]time.Time
 	lru      *list.List // of *entry, front is the most recent
 	index    map[string]*list.Element
+	onFailed func(member string)
+}
+
+// SetOnFailed sets what is told, after the picker's lock is let go, whenever dialing through a member fails.
+func (p *Picker) SetOnFailed(fn func(member string)) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.onFailed = fn
 }
 
 func New() *Picker {
@@ -160,8 +167,12 @@ func (p *Picker) Used(key, member string) {
 // Failed notes that dialing through member failed.
 func (p *Picker) Failed(member string) {
 	p.mu.Lock()
-	defer p.mu.Unlock()
 	p.bad[member] = p.Now()
+	fn := p.onFailed
+	p.mu.Unlock()
+	if fn != nil {
+		fn(member)
+	}
 }
 
 func hashOf(s string) uint64 {

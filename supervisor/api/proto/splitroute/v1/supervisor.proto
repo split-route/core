@@ -29,6 +29,13 @@ service Supervisor {
   // Restart makes the service exit so its supervisor (launchd, systemd) starts the updated binary.
   rpc Restart(RestartRequest) returns (RestartResponse);
   rpc LegacyExport(LegacyExportRequest) returns (LegacyState);
+  // Watch (API rev 34) is the service's events: the whole status first, then again after every change, the per-second speeds while
+  // recording, and a heartbeat every few seconds. It ends when the service restarts or the client falls behind; the client
+  // subscribes again and gets the whole status again, so nothing is replayed. The unary calls stay: Status is always the truth.
+  rpc Watch(WatchRequest) returns (stream WatchEvent);
+  // TestStream (API rev 34) is Test with each result sent as it is ready. Cancelling the call stops the rest of the run, and
+  // what was cancelled is neither sent nor recorded.
+  rpc TestStream(TestStreamRequest) returns (stream TestEvent);
 }
 
 // Tools are stateless: the parsers live in the core, so the app asks. They need no engine.
@@ -89,13 +96,13 @@ message DnsSpec {
 // Auto select: the service tests the members, keeps the best few as the active set, and moves the default route to the best one.
 // The app owns the choice of members and options; the service owns the testing and the switching.
 message AutoSpec {
-  string strategy = 1; // fastest, stable, first_alive, gaming, or per connection: round_robin, consistent_hash, sticky
+  string strategy = 1; // fastest, stable, first_alive, gaming, or per connection: round_robin, sticky
   repeated string members = 2; // tunnel ids, in the person's order (first_alive uses it)
   int32 active_count = 3; // size of the active set after a full test; 0 is 5
   int32 tolerance_ms = 4; // a rival must be faster by more than this and by tolerance_pct of the current delay; 0 is 30
   int32 tolerance_pct = 5; // 0 is 20
   int32 min_stay_sec = 6; // a chosen server stays at least this long while it answers; 0 is 60
-  int32 interval_sec = 7; // between full tests; 0 is 600 (60 for gaming)
+  int32 interval_sec = 7; // between full tests; 0 is 300 (60 for gaming)
   int32 jitter_weight = 8; // gaming: score is delay plus this times jitter; 0 is 2
   int32 max_switches = 9; // per half hour, for switches to a faster server (a failure always switches); 0 is 6
   string url = 10; // the address a test requests; empty is the service's own
@@ -184,6 +191,14 @@ message StatusResponse {
   AutoStatus auto = 14; // set while the snapshot carries an auto spec
   map<string, TestRecord> tested = 16; // the last test of each tunnel (API rev 32)
   LatencyStatus latency = 15; // the last latency measurement of the default tunnel (API rev 32)
+  ExitStatus exit = 17; // the address the internet sees through the default tunnel, looked up by the service (API rev 34); unset while unknown or when the route is a pool
+}
+
+message ExitStatus {
+  string ip = 1;
+  string country = 2;
+  string tunnel = 3; // the tunnel it was looked up through
+  int64 at_ms = 4;
 }
 
 // How the default tunnel is measured: ten requests, every interval, when the connection comes up and when the tunnel changes.
@@ -274,6 +289,7 @@ message TestResult {
 message ServerCountriesRequest { repeated string ids = 1; }
 message ServerCountriesResponse { map<string, string> countries = 1; }
 
+// since_bucket also says what the app has stored: the service drops the buckets before it (API rev 34), so each is sent until the app asks past it.
 message TrafficRequest {
   int64 since_bucket = 1;
   int64 since_speed_ms = 2; // 0 leaves the speeds out
@@ -402,4 +418,29 @@ message Canon {
   string line = 1;
   string entry = 2;
   string error = 3;
+}
+
+message WatchRequest {}
+
+message WatchEvent {
+  oneof event {
+    StatusResponse status = 1;
+    SpeedSample speed = 2;
+    Heartbeat heartbeat = 3;
+  }
+}
+
+message Heartbeat {}
+
+// The same fields as TestRequest.
+message TestStreamRequest {
+  repeated string ids = 1;
+  string method = 2;
+  string url = 3;
+  int32 timeout_ms = 4;
+}
+
+message TestEvent {
+  string id = 1;
+  TestResult result = 2;
 }

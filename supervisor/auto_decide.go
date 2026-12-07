@@ -15,7 +15,7 @@ const (
 	autoDefaultTolMS    = 30
 	autoDefaultTolPct   = 20
 	autoDefaultMinStay  = 60 * time.Second
-	autoDefaultInterval = 10 * time.Minute
+	autoDefaultInterval = 5 * time.Minute
 	autoGamingInterval  = time.Minute
 	autoDefaultJitterW  = 2
 	autoDefaultSwitches = 6
@@ -40,7 +40,7 @@ type autoOpts struct {
 
 // pooled is whether the active set shares the default route, one connection at a time.
 func (o autoOpts) pooled() bool {
-	return o.strategy == api.AutoRoundRobin || o.strategy == api.AutoConsistentHash || o.strategy == api.AutoSticky
+	return o.strategy == api.AutoRoundRobin || o.strategy == api.AutoSticky
 }
 
 func resolveAuto(a api.AutoSpec) autoOpts {
@@ -124,24 +124,115 @@ func (o autoOpts) best(alive map[string]int) string {
 	return best
 }
 
-// activeSet is the best few members that answered, best first, with the current one always in it (it is the one to beat).
-func (o autoOpts) activeSet(alive map[string]int, current string) []string {
-	var ranked []string
-	for _, m := range o.members {
-		if _, ok := alive[m]; ok {
-			ranked = append(ranked, m)
+const (
+	// A pooled mode spreads over the members within this ratio of the fastest one's delay (the fastest counted as at least the floor):
+	// a server several times slower than the best one is kept ready by the other modes, but never given a share of the connections.
+	autoAcceptRatio = 2
+	autoAcceptFloor = 100
+	// A member outside the set takes a slot of a pooled mode only when it is this much faster than the slot's holder: a slot that
+	// moves takes the sites on it along.
+	autoPooledSwapPct = 50
+)
+
+// acceptable is alive with, for a pooled mode, the members that are too slow left out. The fastest always stays.
+func (o autoOpts) acceptable(alive map[string]int) map[string]int {
+	if !o.pooled() || len(alive) == 0 {
+		return alive
+	}
+	best := -1
+	for _, sc := range alive {
+		if best < 0 || sc < best {
+			best = sc
 		}
 	}
+	limit := autoAcceptRatio * max(best, autoAcceptFloor)
+	out := make(map[string]int, len(alive))
+	for m, sc := range alive {
+		if sc <= limit {
+			out[m] = sc
+		}
+	}
+	return out
+}
+
+// activeSet is the best few members that answered, best first, with the current one always in it (it is the one to beat).
+func (o autoOpts) activeSet(alive map[string]int, current string) []string {
+	return o.keepSet(alive, nil, current)
+}
+
+// keepSet works out the active set from the one before it (prev): a member keeps its slot while it answers, an empty slot goes to the
+// best member outside, and a member outside takes the slot of a live one only when it is faster by more than the tolerance. So the set
+// does not reshuffle with every pass's noise, and a pooled mode does not move the sites it has placed. The current server is always
+// in (it is the one to beat), and the slots are at most o.active.
+func (o autoOpts) keepSet(alive map[string]int, prev []string, current string) []string {
+	alive = o.acceptable(alive)
+	index := func(m string) int { return slices.Index(o.members, m) }
+	// better is the order of preference: by score, or by the person's order for first-alive.
+	better := func(a, b string) int {
+		if o.strategy == api.AutoFirstAlive {
+			return index(a) - index(b)
+		}
+		if d := alive[a] - alive[b]; d != 0 {
+			return d
+		}
+		return index(a) - index(b)
+	}
+	var set []string
+	for _, m := range prev {
+		if _, ok := alive[m]; ok && !slices.Contains(set, m) {
+			set = append(set, m)
+		}
+	}
+	var rest []string
+	for _, m := range o.members {
+		if _, ok := alive[m]; ok && !slices.Contains(set, m) {
+			rest = append(rest, m)
+		}
+	}
+	slices.SortStableFunc(rest, better)
+	// A smaller set than before (the person lowered the count): the best of what was kept stay.
+	if len(set) > o.active {
+		slices.SortStableFunc(set, better)
+		set = set[:o.active]
+	}
+	for len(set) < o.active && len(rest) > 0 {
+		set, rest = append(set, rest[0]), rest[1:]
+	}
+	worst := func() int { // the slot to give up: the worst, never the current
+		w := -1
+		for i, m := range set {
+			if m != current && (w < 0 || better(m, set[w]) > 0) {
+				w = i
+			}
+		}
+		return w
+	}
 	if o.strategy != api.AutoFirstAlive {
-		slices.SortStableFunc(ranked, func(a, b string) int { return alive[a] - alive[b] })
+		pct := o.tolPct
+		if o.pooled() {
+			pct = autoPooledSwapPct
+		}
+		for len(rest) > 0 {
+			w := worst()
+			if w < 0 {
+				break
+			}
+			held := alive[set[w]]
+			if alive[rest[0]]+max(o.tolMS, held*pct/100) >= held {
+				break
+			}
+			set[w], rest = rest[0], rest[1:]
+		}
 	}
-	if len(ranked) > o.active {
-		ranked = ranked[:o.active]
+	if _, ok := alive[current]; ok && current != "" && !slices.Contains(set, current) {
+		if len(set) < o.active {
+			set = append(set, current)
+		} else if w := worst(); w >= 0 {
+			set[w] = current
+		}
 	}
-	if _, ok := alive[current]; ok && current != "" && !slices.Contains(ranked, current) {
-		ranked = append(ranked[:len(ranked)-1], current) // a full set loses its worst, never the current
-	}
-	return ranked
+	slices.SortStableFunc(set, better)
+	return set
 }
 
 // autoView is what autoDecide looks at.
@@ -160,7 +251,13 @@ type autoMove struct{ to, reason string }
 // another answers faster by more than the larger of tolMS and tolPct of the current delay, after the minimum stay and within the
 // limit on moves. With nothing answering it stays: the route never falls back to nothing.
 func autoDecide(o autoOpts, v autoView) autoMove {
-	best := o.best(v.alive)
+	// A pooled mode only prefers members within reach of the fastest (see acceptable), its anchor included.
+	alive, anchorFits := v.alive, true
+	if o.pooled() {
+		alive = o.acceptable(v.alive)
+		_, anchorFits = alive[v.current]
+	}
+	best := o.best(alive)
 	if best == "" {
 		return autoMove{}
 	}
@@ -171,12 +268,13 @@ func autoDecide(o autoOpts, v autoView) autoMove {
 	if !curAlive {
 		return autoMove{to: best, reason: "failed"}
 	}
-	// A pooled strategy keeps its anchor like stable does: the set is what spreads the load, and the anchor only has to be alive.
-	if o.strategy == api.AutoStable || o.strategy == api.AutoFirstAlive || o.pooled() || best == v.current {
+	// A pooled strategy keeps its anchor like stable does: the set is what spreads the load, and the anchor only has to be alive and
+	// not far behind the fastest.
+	if o.strategy == api.AutoStable || o.strategy == api.AutoFirstAlive || (o.pooled() && anchorFits) || best == v.current {
 		return autoMove{}
 	}
 	threshold := max(o.tolMS, cur*o.tolPct/100)
-	if v.alive[best]+threshold >= cur {
+	if alive[best]+threshold >= cur {
 		return autoMove{}
 	}
 	if !v.switchedAt.IsZero() && v.now.Sub(v.switchedAt) < o.minStay {

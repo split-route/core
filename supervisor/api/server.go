@@ -2,6 +2,8 @@ package api
 
 import (
 	"context"
+	"sync"
+	"time"
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -13,6 +15,10 @@ import (
 // MaxMessage bounds one message either way: a snapshot carries every list's entries (release lists run to a few MB of text
 // each) and imported rule-sets. grpc-go's default is 4 MB, which a real snapshot can pass. The app's client must set the same.
 const MaxMessage = 64 << 20
+
+// HeartbeatEvery is how often Watch sends a heartbeat when nothing else went out, so the client can tell a quiet service from a
+// dead link.
+const HeartbeatEvery = 15 * time.Second
 
 // ServerOptions are the options every server of this API needs. Pass them to grpc.NewServer, with the transport credentials
 // of the platform (see platform/ipc: the peer of a local socket is authenticated there, not here).
@@ -209,4 +215,72 @@ func (t *toolsServer) CanonEntries(_ context.Context, r *pb.CanonEntriesRequest)
 		out.Canon = append(out.Canon, &pb.Canon{Line: c.Line, Entry: c.Entry, Error: c.Error})
 	}
 	return out, nil
+}
+
+func (s *supervisorServer) Watch(_ *pb.WatchRequest, st grpc.ServerStreamingServer[pb.WatchEvent]) error {
+	w, ok := s.b.(Watcher)
+	if !ok {
+		return status.Error(codes.Unimplemented, "this service does not push events")
+	}
+	// Subscribe before reading the status: a change in between is then an event, never a gap.
+	events, cancel := w.Subscribe()
+	defer cancel()
+	first := s.b.Status()
+	if err := st.Send(&pb.WatchEvent{Event: &pb.WatchEvent_Status{Status: statusToPB(first)}}); err != nil {
+		return err
+	}
+	hb := time.NewTicker(HeartbeatEvery)
+	defer hb.Stop()
+	for {
+		var out *pb.WatchEvent
+		select {
+		case <-st.Context().Done():
+			return nil
+		case e, ok := <-events:
+			if !ok {
+				return status.Error(codes.Aborted, "the client fell behind: subscribe again")
+			}
+			switch {
+			case e.Status != nil:
+				out = &pb.WatchEvent{Event: &pb.WatchEvent_Status{Status: statusToPB(*e.Status)}}
+			case e.Speed != nil:
+				out = &pb.WatchEvent{Event: &pb.WatchEvent_Speed{Speed: &pb.SpeedSample{TMs: e.Speed.T, Down: e.Speed.Down, Up: e.Speed.Up}}}
+			default:
+				continue
+			}
+		case <-hb.C:
+			out = &pb.WatchEvent{Event: &pb.WatchEvent_Heartbeat{Heartbeat: &pb.Heartbeat{}}}
+		}
+		if err := st.Send(out); err != nil {
+			return err
+		}
+	}
+}
+
+func (s *supervisorServer) TestStream(r *pb.TestStreamRequest, st grpc.ServerStreamingServer[pb.TestEvent]) error {
+	ts, ok := s.b.(TestStreamer)
+	if !ok {
+		return status.Error(codes.Unimplemented, "this service does not stream tests")
+	}
+	o := TestOptions{Method: r.GetMethod(), URL: r.GetUrl(), TimeoutMS: int(r.GetTimeoutMs())}
+	if err := o.Validate(); err != nil {
+		return fail(codes.InvalidArgument, err)
+	}
+	var mu sync.Mutex // a stream's Send is not safe from several goroutines
+	var sendErr error
+	ctx, cancel := context.WithCancel(st.Context())
+	defer cancel()
+	ts.TestStream(ctx, r.GetIds(), o, func(id string, t TestResult) {
+		mu.Lock()
+		defer mu.Unlock()
+		if sendErr != nil {
+			return
+		}
+		if sendErr = st.Send(&pb.TestEvent{Id: id, Result: &pb.TestResult{Ms: int32(t.MS), Error: t.Error, Detail: t.Detail}}); sendErr != nil {
+			cancel() // the client is gone: stop the rest
+		}
+	})
+	mu.Lock()
+	defer mu.Unlock()
+	return sendErr
 }
