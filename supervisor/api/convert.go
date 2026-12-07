@@ -36,6 +36,16 @@ func snapshotFromPB(p *pb.Snapshot) (Snapshot, error) {
 	if t := p.GetTun(); t != nil {
 		s.Tun = &TunSpec{Stack: t.GetStack(), MTU: int(t.GetMtu())}
 	}
+	if x := p.GetLatency(); x != nil {
+		s.Latency = &LatencySpec{Method: x.GetMethod(), URL: x.GetUrl(), TimeoutMS: int(x.GetTimeoutMs()), IntervalSec: int(x.GetIntervalSec())}
+	}
+	if x := p.GetAuto(); x != nil {
+		s.Auto = &AutoSpec{
+			Strategy: x.GetStrategy(), Members: x.GetMembers(), ActiveCount: int(x.GetActiveCount()), ToleranceMS: int(x.GetToleranceMs()),
+			TolerancePct: int(x.GetTolerancePct()), MinStaySec: int(x.GetMinStaySec()), IntervalSec: int(x.GetIntervalSec()),
+			JitterWeight: int(x.GetJitterWeight()), MaxSwitches: int(x.GetMaxSwitches()), URL: x.GetUrl(), TimeoutSec: int(x.GetTimeoutSec()), StickyTTLSec: int(x.GetStickyTtlSec()),
+		}
+	}
 	if x := p.GetProxy(); x != nil {
 		s.Proxy = &ProxySpec{Port: int(x.GetPort()), LAN: x.GetLan(), User: x.GetUser(), Pass: x.GetPass()}
 	}
@@ -86,6 +96,21 @@ func statusToPB(s Status) *pb.StatusResponse {
 		Tunnels: make(map[string]*pb.TunnelStatus, len(s.Tunnels)), AppliedAt: ts(s.AppliedAt), ConnectedSinceMs: s.ConnectedSince,
 		Warnings: s.Warnings, Error: s.Error, Unavailable: s.Unavailable,
 		KillSwitch: &pb.KillSwitchStatus{Armed: s.KillSwitch.Armed, Error: s.KillSwitch.Error},
+	}
+	if len(s.Tested) > 0 {
+		r.Tested = make(map[string]*pb.TestRecord, len(s.Tested))
+		for id, t := range s.Tested {
+			r.Tested[id] = &pb.TestRecord{Ms: int32(t.MS), Error: t.Error, Detail: t.Detail, AtMs: t.AtMS, Method: t.Method, Url: t.URL}
+		}
+	}
+	if l := s.Latency; l != nil {
+		r.Latency = &pb.LatencyStatus{Tunnel: l.Tunnel, AtMs: l.AtMS, PingMs: int32(l.PingMS), JitterMs: int32(l.JitterMS), LossPct: int32(l.LossPct), Sent: int32(l.Sent), Running: l.Running}
+	}
+	if a := s.Auto; a != nil {
+		r.Auto = &pb.AutoStatus{Current: a.Current, Active: a.Active, Results: make(map[string]int32, len(a.Results)), PassAtMs: a.PassAtMS, Checking: a.Checking, Note: a.Note, SwitchFrom: a.SwitchFrom, SwitchReason: a.SwitchReason, SwitchAtMs: a.SwitchAtMS, Pooled: a.Pooled}
+		for id, ms := range a.Results {
+			r.Auto.Results[id] = int32(ms)
+		}
 	}
 	for id, t := range s.Tunnels {
 		r.Tunnels[id] = &pb.TunnelStatus{State: string(t.State), Error: t.Error, Need: t.Need, LocalIp: t.LocalIP, RemoteIp: t.RemoteIP, Since: ts(t.Since)}

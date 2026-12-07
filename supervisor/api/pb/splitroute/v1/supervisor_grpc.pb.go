@@ -37,6 +37,7 @@ const (
 	Supervisor_Logs_FullMethodName            = "/splitroute.v1.Supervisor/Logs"
 	Supervisor_RouteTest_FullMethodName       = "/splitroute.v1.Supervisor/RouteTest"
 	Supervisor_ExitIp_FullMethodName          = "/splitroute.v1.Supervisor/ExitIp"
+	Supervisor_RunLatency_FullMethodName      = "/splitroute.v1.Supervisor/RunLatency"
 	Supervisor_Restart_FullMethodName         = "/splitroute.v1.Supervisor/Restart"
 	Supervisor_LegacyExport_FullMethodName    = "/splitroute.v1.Supervisor/LegacyExport"
 )
@@ -55,6 +56,7 @@ type SupervisorClient interface {
 	Logs(ctx context.Context, in *LogsRequest, opts ...grpc.CallOption) (*LogsResponse, error)
 	RouteTest(ctx context.Context, in *RouteTestRequest, opts ...grpc.CallOption) (*RouteResult, error)
 	ExitIp(ctx context.Context, in *ExitIpRequest, opts ...grpc.CallOption) (*ExitIpResponse, error)
+	RunLatency(ctx context.Context, in *RunLatencyRequest, opts ...grpc.CallOption) (*RunLatencyResponse, error)
 	// Restart makes the service exit so its supervisor (launchd, systemd) starts the updated binary.
 	Restart(ctx context.Context, in *RestartRequest, opts ...grpc.CallOption) (*RestartResponse, error)
 	LegacyExport(ctx context.Context, in *LegacyExportRequest, opts ...grpc.CallOption) (*LegacyState, error)
@@ -158,6 +160,16 @@ func (c *supervisorClient) ExitIp(ctx context.Context, in *ExitIpRequest, opts .
 	return out, nil
 }
 
+func (c *supervisorClient) RunLatency(ctx context.Context, in *RunLatencyRequest, opts ...grpc.CallOption) (*RunLatencyResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(RunLatencyResponse)
+	err := c.cc.Invoke(ctx, Supervisor_RunLatency_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func (c *supervisorClient) Restart(ctx context.Context, in *RestartRequest, opts ...grpc.CallOption) (*RestartResponse, error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(RestartResponse)
@@ -192,6 +204,7 @@ type SupervisorServer interface {
 	Logs(context.Context, *LogsRequest) (*LogsResponse, error)
 	RouteTest(context.Context, *RouteTestRequest) (*RouteResult, error)
 	ExitIp(context.Context, *ExitIpRequest) (*ExitIpResponse, error)
+	RunLatency(context.Context, *RunLatencyRequest) (*RunLatencyResponse, error)
 	// Restart makes the service exit so its supervisor (launchd, systemd) starts the updated binary.
 	Restart(context.Context, *RestartRequest) (*RestartResponse, error)
 	LegacyExport(context.Context, *LegacyExportRequest) (*LegacyState, error)
@@ -231,6 +244,9 @@ func (UnimplementedSupervisorServer) RouteTest(context.Context, *RouteTestReques
 }
 func (UnimplementedSupervisorServer) ExitIp(context.Context, *ExitIpRequest) (*ExitIpResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method ExitIp not implemented")
+}
+func (UnimplementedSupervisorServer) RunLatency(context.Context, *RunLatencyRequest) (*RunLatencyResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method RunLatency not implemented")
 }
 func (UnimplementedSupervisorServer) Restart(context.Context, *RestartRequest) (*RestartResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method Restart not implemented")
@@ -421,6 +437,24 @@ func _Supervisor_ExitIp_Handler(srv interface{}, ctx context.Context, dec func(i
 	return interceptor(ctx, in, info, handler)
 }
 
+func _Supervisor_RunLatency_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(RunLatencyRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(SupervisorServer).RunLatency(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: Supervisor_RunLatency_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(SupervisorServer).RunLatency(ctx, req.(*RunLatencyRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 func _Supervisor_Restart_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(RestartRequest)
 	if err := dec(in); err != nil {
@@ -499,6 +533,10 @@ var Supervisor_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "ExitIp",
 			Handler:    _Supervisor_ExitIp_Handler,
+		},
+		{
+			MethodName: "RunLatency",
+			Handler:    _Supervisor_RunLatency_Handler,
 		},
 		{
 			MethodName: "Restart",

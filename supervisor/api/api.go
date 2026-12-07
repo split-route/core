@@ -32,6 +32,8 @@ type Backend interface {
 	// ExitIP asks a fixed address through the selected server for the address the internet sees. The address is the
 	// service's own, never the socket's.
 	ExitIP() (ExitIP, error)
+	// RunLatency asks for a measurement of the default tunnel now; it returns at once, the result arrives in the status.
+	RunLatency()
 	// ServerCountries says which country each tunnel's server is in (by the address its name resolves to, against the
 	// embedded database). An ID is absent when the server's name couldn't be looked up, "XC" when it is behind
 	// Cloudflare (no country), and "" when it resolved to something that says nothing (a private address, an unknown one). Never more than MaxLocateIDs ids.

@@ -25,6 +25,7 @@ service Supervisor {
   rpc Logs(LogsRequest) returns (LogsResponse);
   rpc RouteTest(RouteTestRequest) returns (RouteResult);
   rpc ExitIp(ExitIpRequest) returns (ExitIpResponse);
+  rpc RunLatency(RunLatencyRequest) returns (RunLatencyResponse); // API rev 32: measure the default tunnel now, without waiting for the schedule
   // Restart makes the service exit so its supervisor (launchd, systemd) starts the updated binary.
   rpc Restart(RestartRequest) returns (RestartResponse);
   rpc LegacyExport(LegacyExportRequest) returns (LegacyState);
@@ -66,6 +67,8 @@ message Snapshot {
   repeated ListSpec lists = 18;
   bool tls_fragment = 20; // API rev 30: split the TLS handshake of vless, vmess and trojan tunnels into several TCP packets
   bool tls_record_fragment = 21; // API rev 30: ... into several TLS records
+  LatencySpec latency = 23; // how the default tunnel's latency is measured (API rev 32); unset: the service's own
+  AutoSpec auto = 22; // set: the service chooses the default tunnel among auto.members (API rev 31); selected is only where it starts
   ProxySpec proxy = 19; // set: a local proxy instead of the tun (API rev 29; an older service ignores it and runs the tun)
 }
 
@@ -81,6 +84,23 @@ message DnsSpec {
   bool fake_ip = 4; // answer names that resolve through a tunnel with fake addresses (tun mode; off by default)
   uint32 port = 5; // the resolver's port; 0 is the protocol's own
   string path = 6; // the DoH path; empty is /dns-query
+}
+
+// Auto select: the service tests the members, keeps the best few as the active set, and moves the default route to the best one.
+// The app owns the choice of members and options; the service owns the testing and the switching.
+message AutoSpec {
+  string strategy = 1; // fastest, stable, first_alive, gaming, or per connection: round_robin, consistent_hash, sticky
+  repeated string members = 2; // tunnel ids, in the person's order (first_alive uses it)
+  int32 active_count = 3; // size of the active set after a full test; 0 is 5
+  int32 tolerance_ms = 4; // a rival must be faster by more than this and by tolerance_pct of the current delay; 0 is 30
+  int32 tolerance_pct = 5; // 0 is 20
+  int32 min_stay_sec = 6; // a chosen server stays at least this long while it answers; 0 is 60
+  int32 interval_sec = 7; // between full tests; 0 is 600 (60 for gaming)
+  int32 jitter_weight = 8; // gaming: score is delay plus this times jitter; 0 is 2
+  int32 max_switches = 9; // per half hour, for switches to a faster server (a failure always switches); 0 is 6
+  string url = 10; // the address a test requests; empty is the service's own
+  int32 timeout_sec = 11; // 0 is the service's own
+  int32 sticky_ttl_sec = 12; // sticky: how long a site keeps its server without being used again; 0 is 600 (API rev 33)
 }
 
 // A local SOCKS and HTTP proxy that carries traffic the way the tun would. The credentials travel here: never log a message.
@@ -161,6 +181,52 @@ message StatusResponse {
   string error = 11;
   string unavailable = 12;
   KillSwitchStatus kill_switch = 13;
+  AutoStatus auto = 14; // set while the snapshot carries an auto spec
+  map<string, TestRecord> tested = 16; // the last test of each tunnel (API rev 32)
+  LatencyStatus latency = 15; // the last latency measurement of the default tunnel (API rev 32)
+}
+
+// How the default tunnel is measured: ten requests, every interval, when the connection comes up and when the tunnel changes.
+message TestRecord {
+  int32 ms = 1; // 0 with an error: no answer
+  string error = 2;
+  string detail = 3;
+  int64 at_ms = 4;
+  string method = 5; // "" or connect, tcp, icmp
+  string url = 6;
+}
+
+message LatencySpec {
+  string method = 1; // "" or connect: a request through the tunnel; tcp or icmp: to its server
+  string url = 2;
+  int32 timeout_ms = 3;
+  int32 interval_sec = 4; // 0 is 600
+}
+
+message LatencyStatus {
+  string tunnel = 1; // the tunnel it was measured on
+  int64 at_ms = 2; // when its last request ended
+  int32 ping_ms = 3; // the median of the answers; 0 when none answered
+  int32 jitter_ms = 4; // the mean difference between consecutive answers
+  int32 loss_pct = 5; // the share of requests with no answer, 0 to 100
+  int32 sent = 6; // requests made so far in the last run
+  bool running = 7; // a run is under way: the numbers are the partial ones
+}
+
+message RunLatencyRequest {}
+message RunLatencyResponse {}
+
+message AutoStatus {
+  string current = 1; // the tunnel the default route is on
+  repeated string active = 2; // the best few of the last full test, best first
+  map<string, int32> results = 3; // last time in ms of each member that answered; a member that failed is 0
+  int64 pass_at_ms = 4; // when the last full test ended
+  bool checking = 5;
+  string note = 6; // none_answered while no member answers; empty otherwise (the app words it)
+  string switch_from = 7; // the last move: from this tunnel (empty for the first pick) ...
+  string switch_reason = 8; // ... because of this: first, faster or failed ...
+  int64 switch_at_ms = 9; // ... at this time
+  bool pooled = 10; // the active set shares the default route, one connection at a time; current is the best of them (API rev 33)
 }
 
 message TunnelStatus {

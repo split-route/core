@@ -48,6 +48,7 @@ type Instance struct {
 	stats                   *statsTracker           // counts what this instance carries (see Stats)
 	guardHold, guardRelease func()                  // see SetRestartGuard
 	dnsRouter               adapter.DNSRouter       // to drop its cache when the resolver changes
+	pool                    *poolState              // the pool outbound's settings (pool_outbound.go); nil while stopped
 	dns                     *dnsSettings            // the resolver the tunnels use, swapped live (see dns_live.go); nil while stopped
 	modes                   *clashmode.Manager      // the run-time mode (Config.Mode); nil while stopped
 	flows                   *trafficcontrol.Manager // the connections open, so a change of the final route can end them
@@ -200,8 +201,10 @@ func (e *Instance) start() error {
 		return fmt.Errorf("sing-box: %w", err)
 	}
 	// sing-box chooses the selector's first member until told otherwise: say which one.
-	if err := selectDefault(inst, defaultID(e.cfg)); err != nil {
+	e.pool = service.PtrFromContext[poolState](ctx)
+	if err := e.selectDefault(inst, e.cfg); err != nil {
 		inst.Close()
+		e.pool = nil
 		return err
 	}
 	// And the mode: the final route and the default tunnel's resolver. Nothing is carried yet, so there is nothing to end.
@@ -291,7 +294,7 @@ func (e *Instance) setMode(mode string) error {
 
 // selectDefault points the selector at tunnel id. Connections already open
 // through another member are closed (interrupt_exist_connections).
-func selectDefault(inst *box.Box, id string) error {
+func selectDefault(inst *box.Box, tag string) error {
 	ob, ok := inst.Outbound().Outbound(config.SelectorTag)
 	if !ok {
 		return errors.New("sing-box has no selector outbound")
@@ -300,10 +303,20 @@ func selectDefault(inst *box.Box, id string) error {
 	if !ok {
 		return errors.New("the selector outbound can't be switched")
 	}
-	if !sel.SelectOutbound(config.TunnelTag(id)) {
-		return fmt.Errorf("tunnel %q is not in the selector", id)
+	if !sel.SelectOutbound(tag) {
+		return fmt.Errorf("outbound %q is not in the selector", tag)
 	}
 	return nil
+}
+
+// selectDefault points the selector at cfg's default: the pool when cfg has one (its servers and strategy are set first), else the
+// default tunnel.
+func (e *Instance) selectDefault(inst *box.Box, cfg config.Config) error {
+	if p := cfg.Pool; p != nil && e.pool != nil {
+		e.pool.picker.Set(p.Strategy, p.Members, time.Duration(p.TTLSec)*time.Second)
+		return selectDefault(inst, config.PoolTag)
+	}
+	return selectDefault(inst, config.TunnelTag(defaultID(cfg)))
 }
 
 // watch turns a session endpoint's status into the tunnel's state until ctx ends.
@@ -363,7 +376,7 @@ func (e *Instance) stop() error {
 	if e.stats != nil {
 		e.stats.setEnabled(false)
 	}
-	e.inst, e.cancel, e.stats, e.modes, e.flows, e.dns, e.dnsRouter = nil, nil, nil, nil, nil, nil, nil
+	e.inst, e.cancel, e.stats, e.modes, e.flows, e.dns, e.dnsRouter, e.pool = nil, nil, nil, nil, nil, nil, nil, nil
 	e.mu.Lock()
 	e.vpn = nil
 	var stopped []status.TunnelStatus
@@ -431,7 +444,7 @@ func (e *Instance) reload(cfg config.Config) (restarted bool, err error) {
 	if same {
 		// Build depends on none of the default tunnel, the final route (the selector and the mode) or the tunnels' resolver (a
 		// live transport), so a change of any lands here: switch them, no restart, no reconnect.
-		if err := selectDefault(e.inst, defaultID(cfg)); err != nil {
+		if err := e.selectDefault(e.inst, cfg); err != nil {
 			return false, err
 		}
 		if err := e.applyDNS(cfg.DNS); err != nil {

@@ -122,7 +122,7 @@ func TestErrorsDoNotEchoCredentials(t *testing.T) {
 
 func TestTestOptionsAreValidated(t *testing.T) {
 	c, _ := dial(t, &fake{})
-	for _, r := range []*pb.TestRequest{{Method: "ping"}, {Url: "http://example.com"}, {Url: "https://u:p@example.com"}} {
+	for _, r := range []*pb.TestRequest{{Method: "ping"}, {Url: "ftp://example.com"}, {Url: "http://u:p@example.com"}} {
 		if _, err := c.Test(context.Background(), r); code(err) != codes.InvalidArgument {
 			t.Errorf("%+v: %v", r, err)
 		}

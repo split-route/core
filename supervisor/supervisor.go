@@ -84,6 +84,9 @@ type Supervisor struct {
 	net     Network
 	cleanup func()
 	traffic *trafficLog // what the engine carried, by time (see trafficlog.go)
+	auto    *autoCtl    // auto select: tests the members and moves the default route (auto.go)
+	tests   *testLog
+	latency *latencyCtl // the default tunnel's latency, measured on a schedule (latency.go)
 	bootID  string      // new for every run: the app sends its snapshot when this changes
 
 	applyMu   sync.Mutex                 // one Apply at a time
@@ -119,16 +122,22 @@ func New(c Config) (*Supervisor, error) {
 		}
 		return e, err
 	}
-	return &Supervisor{
+	h := newHost(c.WorkDir, f, c.SystemDNS)
+	tl := newTestLog()
+	s := &Supervisor{
 		version: c.Version,
 		bootID:  hex.EncodeToString(b[:]),
 		ks:      kg,
 		net:     c.Network,
 		cleanup: c.Cleanup,
-		host:    newHost(c.WorkDir, f, c.SystemDNS),
+		host:    h,
+		auto:    newAutoCtl(loggedHost{h, tl}),
+		tests:   tl,
 		boot:    newBootstrapPicker(),
 		traffic: newTrafficLog(),
-	}, nil
+	}
+	s.latency = newLatencyCtl(latencyMeasurer{s})
+	return s, nil
 }
 
 // ---- api.Backend (the part that is the same everywhere) ----
@@ -142,6 +151,9 @@ func (a *Supervisor) Status() api.Status {
 		s.ConnectedSince = t.UnixMilli()
 	}
 	s.KillSwitch.Armed, s.KillSwitch.Error = a.ks.Status()
+	s.Auto = a.auto.status()
+	s.Latency = a.latency.status()
+	s.Tested = a.tests.snapshot()
 	a.mu.Lock()
 	s.AppliedAt, s.Lists = a.appliedAt, append([]api.ListCount{}, a.counts...) // never null: the app decodes an array
 	s.Warnings = append(slices.Clone(a.listWarn), warns...)
@@ -175,6 +187,8 @@ func (a *Supervisor) Logs() []string { return a.host.logLines() }
 func (a *Supervisor) Run(ctx context.Context) error {
 	defer a.host.close() // the engine's tun goes away with the supervisor
 	go a.recordTraffic(ctx)
+	go a.auto.run(ctx)
+	go a.latency.loop(ctx)
 	a.ks.Restore()
 	if a.host.sysDNS != nil {
 		a.host.sysDNS.Restore()
@@ -189,3 +203,6 @@ func (a *Supervisor) Run(ctx context.Context) error {
 	<-ctx.Done()
 	return nil
 }
+
+// RunLatency asks for a measurement of the default tunnel now.
+func (a *Supervisor) RunLatency() { a.latency.request() }

@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/netip"
 	"os"
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
@@ -106,6 +107,7 @@ type host struct {
 	mu        sync.Mutex
 	vpnOn     bool
 	selected  string          // the core ID of the default tunnel; "" for none
+	pool      *config.Pool    // auto select's per-connection set sharing the default route; nil for none
 	blockQUIC bool            // refuse QUIC no list matched
 	blockSTUN bool            // refuse STUN
 	blockIPv6 bool            // refuse IPv6
@@ -384,6 +386,22 @@ func (h *host) setFinal(f api.FinalSpec) {
 }
 
 // setSelected chooses the default tunnel; "" for none.
+// setPool shares the default route over p's tunnels (nil: the one default tunnel). A repeat changes nothing.
+func (h *host) setPool(p *config.Pool) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if reflect.DeepEqual(h.pool, p) {
+		return
+	}
+	if p != nil {
+		cp := *p
+		cp.Members = slices.Clone(p.Members)
+		p = &cp
+	}
+	h.pool = p
+	h.scheduleLocked()
+}
+
 func (h *host) setSelected(id string) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -729,6 +747,21 @@ func (h *host) buildLocked() config.Config {
 		cfg.Tunnels = append(cfg.Tunnels, config.Tunnel{ID: w.id, Name: w.name, Protocol: w.protocol, Options: w.options, Via: w.via, NoServerDNS: w.noServerDNS})
 		byName[strings.ToLower(w.name)] = w.id
 	}
+	if p := h.pool; p != nil {
+		// Only the members the engine is loading; with none left the default tunnel carries everything.
+		var members []string
+		for _, id := range p.Members {
+			if h.wantedIndex(id) >= 0 {
+				if _, held := blocked[id]; held {
+					continue
+				}
+				members = append(members, id)
+			}
+		}
+		if len(members) > 0 {
+			cfg.Pool = &config.Pool{Strategy: p.Strategy, Members: members, TTLSec: p.TTLSec}
+		}
+	}
 	h.warns = nil
 	cfg.Final = config.Final{Action: h.final.Action}
 	if h.final.Action == rules.Tunnel && h.final.Tunnel != "" {
@@ -908,7 +941,7 @@ func (h *host) test(ids []string, o api.TestOptions) map[string]api.TestResult {
 		if config.HasSession(w.protocol) {
 			loaded[w.id] = testURLOpenVPN
 		}
-		if o.URL != "" { // validated by the API: https only
+		if o.URL != "" { // validated by the API: http or https
 			loaded[w.id] = o.URL
 		}
 	}

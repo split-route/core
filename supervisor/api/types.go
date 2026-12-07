@@ -76,6 +76,11 @@ type Snapshot struct {
 	// records (config.Config). API rev 30: an older service ignores them.
 	TLSFragment       bool `json:"tls_fragment,omitempty"`
 	TLSRecordFragment bool `json:"tls_record_fragment,omitempty"`
+	// Latency says how the default tunnel's latency is measured; nil is the defaults. API rev 32.
+	Latency *LatencySpec `json:"latency,omitempty"`
+	// Auto, when set, makes the service choose the default tunnel among its members (testing, scheduling, switching). Selected is
+	// then only where it starts, and a repeated snapshot never moves a pick the service made. API rev 31: an older service ignores it.
+	Auto *AutoSpec `json:"auto,omitempty"`
 	// Retry names tunnels that failed and may be tried again because the user
 	// asked: IDs, or "*" for all. A failed tunnel is never retried without it
 	// (retrying bad credentials locks accounts).
@@ -334,6 +339,19 @@ func (s Snapshot) Validate() error {
 		}
 		lists[l.Name] = true
 	}
+	if s.Latency != nil {
+		if err := s.Latency.validate(); err != nil {
+			return err
+		}
+	}
+	if s.Auto != nil {
+		if s.Proxy != nil {
+			return errors.New("auto select moves the tun's default route: it is not available with the local proxy")
+		}
+		if err := s.Auto.validate(s.Tunnels); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
@@ -356,7 +374,7 @@ type ListCount struct {
 
 // APIRevision is bumped when the app needs something of the service that an older one would silently ignore (a new
 // snapshot field, say). The app compares it with the one it needs and says the service must be restarted.
-const APIRevision = 30 // 30: tls_fragment and tls_record_fragment (an older service ignores them and sends the handshake whole); 29: proxy (a local SOCKS and HTTP proxy in place of the tun; an older service ignores it and runs the tun); 28: dns.port and dns.path, and dns.server may be a name (an older service accepts only an address on the protocol's own port); 27: dns.fake_ip and dns.fake_ip_range (fake addresses for names that resolve through a tunnel, off by default; an older service has none); 26: an OpenVPN tunnel asks the DNS resolvers its server pushes unless tunnels[].no_server_dns (an older service always uses the dns setting); 25: a tunnel can go through another (tunnels[].via) and a server's options can hold a shadowtls object (an older service would connect directly or refuse the key: the app sends neither to one); 24: dns (type and server of the tunnels' resolver) and tun (stack and MTU) in the snapshot (an older service ignores them); 23: rules can match the sniffed protocol, client and IP version (rules.protocol, client, ip_version: an older service would drop them and match everything else); 22: OpenConnect tunnels (options plus a sign-in in the spec, sent beside them and kept in memory); 21: more protocols (hysteria, socks, http, ssh, snell, WireGuard, and WireGuard files in parse_links), tcp_multi_path allowed; 20: stats has the current connection's totals (session); 19: stats can return the per-second speeds (since_speed); 18: stats is the traffic log by 5-minute bucket (since_bucket), not running counters; 17: stats and connected_since; 16: server_country (the country of each server, offline); 15: route_test and exit_ip, block IPv6; 14: block STUN and a default TLS fingerprint; 13: test methods (tcp, icmp, connect with a URL and a timeout); 12: rules and rule-set lists (check_rules, check_ruleset); 11: keyword, regexp, port, app and process list entries; 10: automatic bootstrap resolver; 9: block QUIC; 8: .srs lists (parse_entries data); 7: key password for an encrypted OpenVPN key; 6: final route; 5: bootstrap resolver; 4: kill switch (3: OpenVPN tunnels are tested by address)
+const APIRevision = 33 // 33: auto select's per-connection strategies (round_robin, consistent_hash, sticky) and AutoStatus.pooled; 32: latency (the service measures the default tunnel every ten minutes and on a change; an older service leaves the app to measure); 31: auto (the service tests the members and moves the default route; an older service keeps the selected tunnel); 30: tls_fragment and tls_record_fragment (an older service ignores them and sends the handshake whole); 29: proxy (a local SOCKS and HTTP proxy in place of the tun; an older service ignores it and runs the tun); 28: dns.port and dns.path, and dns.server may be a name (an older service accepts only an address on the protocol's own port); 27: dns.fake_ip and dns.fake_ip_range (fake addresses for names that resolve through a tunnel, off by default; an older service has none); 26: an OpenVPN tunnel asks the DNS resolvers its server pushes unless tunnels[].no_server_dns (an older service always uses the dns setting); 25: a tunnel can go through another (tunnels[].via) and a server's options can hold a shadowtls object (an older service would connect directly or refuse the key: the app sends neither to one); 24: dns (type and server of the tunnels' resolver) and tun (stack and MTU) in the snapshot (an older service ignores them); 23: rules can match the sniffed protocol, client and IP version (rules.protocol, client, ip_version: an older service would drop them and match everything else); 22: OpenConnect tunnels (options plus a sign-in in the spec, sent beside them and kept in memory); 21: more protocols (hysteria, socks, http, ssh, snell, WireGuard, and WireGuard files in parse_links), tcp_multi_path allowed; 20: stats has the current connection's totals (session); 19: stats can return the per-second speeds (since_speed); 18: stats is the traffic log by 5-minute bucket (since_bucket), not running counters; 17: stats and connected_since; 16: server_country (the country of each server, offline); 15: route_test and exit_ip, block IPv6; 14: block STUN and a default TLS fingerprint; 13: test methods (tcp, icmp, connect with a URL and a timeout); 12: rules and rule-set lists (check_rules, check_ruleset); 11: keyword, regexp, port, app and process list entries; 10: automatic bootstrap resolver; 9: block QUIC; 8: .srs lists (parse_entries data); 7: key password for an encrypted OpenVPN key; 6: final route; 5: bootstrap resolver; 4: kill switch (3: OpenVPN tunnels are tested by address)
 
 // Status is what the control socket returns for `status`.
 type Status struct {
@@ -382,6 +400,71 @@ type Status struct {
 	Unavailable string `json:"unavailable,omitempty"`
 	// KillSwitch is the kill switch's state: armed means traffic that isn't the engine's is blocked.
 	KillSwitch KillSwitchStatus `json:"kill_switch"`
+	// Auto is the state of auto select; nil while the snapshot has none.
+	Auto *AutoStatus `json:"auto,omitempty"`
+	// Tested is the last test of each tunnel (the app's and auto select's), by ID; what the app shows when it opens.
+	Tested map[string]TestRecord `json:"tested,omitempty"`
+	// Latency is the last measurement of the default tunnel; nil before the first one.
+	Latency *LatencyStatus `json:"latency,omitempty"`
+}
+
+// TestRecord is the last test of a tunnel: its answer, when it ended, and the way it was measured (so the app shows only the ones
+// made the way its settings say).
+type TestRecord struct {
+	MS     int    `json:"ms,omitempty"`
+	Error  string `json:"error,omitempty"`
+	Detail string `json:"detail,omitempty"`
+	AtMS   int64  `json:"at_ms"`
+	Method string `json:"method,omitempty"` // "" or connect, tcp, icmp
+	URL    string `json:"url,omitempty"`
+}
+
+// LatencySpec is how the default tunnel is measured; zero values are the service's defaults.
+type LatencySpec struct {
+	Method      string `json:"method,omitempty"` // "" or connect, tcp, icmp
+	URL         string `json:"url,omitempty"`
+	TimeoutMS   int    `json:"timeout_ms,omitempty"`
+	IntervalSec int    `json:"interval_sec,omitempty"` // 0 is 600
+}
+
+func (l LatencySpec) validate() error {
+	switch l.Method {
+	case "", TestConnect, TestTCP, TestICMP:
+	default:
+		return fmt.Errorf("latency: unknown method %q", l.Method)
+	}
+	if l.IntervalSec != 0 && (l.IntervalSec < 60 || l.IntervalSec > 86400) {
+		return errors.New("latency: interval_sec must be 0 or from 60 to 86400")
+	}
+	return TestOptions{Method: l.Method, URL: l.URL, TimeoutMS: l.TimeoutMS}.Validate()
+}
+
+// LatencyStatus is the measurement of the default tunnel: ten requests, summed up as the app's card shows them.
+type LatencyStatus struct {
+	Tunnel   string `json:"tunnel"`
+	AtMS     int64  `json:"at_ms"`
+	PingMS   int    `json:"ping_ms"` // the median of the answers; 0 when none answered
+	JitterMS int    `json:"jitter_ms"`
+	LossPct  int    `json:"loss_pct"`
+	Sent     int    `json:"sent"`
+	Running  bool   `json:"running,omitempty"`
+}
+
+// AutoStatus is what auto select did and knows.
+type AutoStatus struct {
+	Current  string         `json:"current"`
+	Active   []string       `json:"active"`
+	Results  map[string]int `json:"results"` // ms of each member that answered; 0 when it failed
+	PassAtMS int64          `json:"pass_at_ms,omitempty"`
+	Checking bool           `json:"checking,omitempty"`
+	Note     string         `json:"note,omitempty"` // "none_answered" while no member answers
+	// Pooled is true while the active set shares the default route (a per-connection strategy): Current is then the anchor, the best of
+	// them, and not the only server in use.
+	Pooled bool `json:"pooled,omitempty"`
+	// The last move: from this tunnel (empty for the first pick), why (first, faster, failed) and when.
+	SwitchFrom   string `json:"switch_from,omitempty"`
+	SwitchReason string `json:"switch_reason,omitempty"`
+	SwitchAtMS   int64  `json:"switch_at_ms,omitempty"`
 }
 
 // KillSwitchStatus is whether the pf rules are loaded, and why the last change failed.
@@ -443,6 +526,82 @@ const (
 	TestICMP    = "icmp"
 )
 
+// The auto strategies.
+const (
+	AutoFastest    = "fastest"     // the lowest delay, left only for one clearly faster
+	AutoStable     = "stable"      // kept while it answers, left only when it fails
+	AutoFirstAlive = "first_alive" // the first member, in the person's order, that answers
+	AutoGaming     = "gaming"      // the lowest delay plus jitter, tested often
+
+	// Per connection: the active set shares the default route, one connection at a time (API rev 33).
+	AutoRoundRobin     = "round_robin"     // each connection takes the next server
+	AutoConsistentHash = "consistent_hash" // a site always takes the same server while the set stands
+	AutoSticky         = "sticky"          // a site keeps the server it was given for a while
+)
+
+// MaxAutoActive is the largest active set.
+const MaxAutoActive = 16
+
+// AutoSpec is what auto select does; zero numbers mean the service's defaults.
+type AutoSpec struct {
+	Strategy     string   `json:"strategy"`
+	Members      []string `json:"members"`
+	ActiveCount  int      `json:"active_count,omitempty"`
+	ToleranceMS  int      `json:"tolerance_ms,omitempty"`
+	TolerancePct int      `json:"tolerance_pct,omitempty"`
+	MinStaySec   int      `json:"min_stay_sec,omitempty"`
+	IntervalSec  int      `json:"interval_sec,omitempty"`
+	JitterWeight int      `json:"jitter_weight,omitempty"`
+	MaxSwitches  int      `json:"max_switches,omitempty"`
+	URL          string   `json:"url,omitempty"`
+	TimeoutSec   int      `json:"timeout_sec,omitempty"`
+	// StickyTTLSec is how long the sticky strategy keeps a site on its server without it being used again; 0 is ten minutes.
+	StickyTTLSec int `json:"sticky_ttl_sec,omitempty"`
+}
+
+// validate checks the spec against the snapshot's tunnels: members exist, are proxy servers (a session tunnel would open a login),
+// and are not listed twice.
+func (a AutoSpec) validate(tunnels []TunnelSpec) error {
+	switch a.Strategy {
+	case AutoFastest, AutoStable, AutoFirstAlive, AutoGaming, AutoRoundRobin, AutoConsistentHash, AutoSticky:
+	default:
+		return fmt.Errorf("auto: unknown strategy %q", a.Strategy)
+	}
+	if len(a.Members) < 2 || len(a.Members) > MaxTunnels {
+		return fmt.Errorf("auto: %d members; it needs 2 to %d", len(a.Members), MaxTunnels)
+	}
+	proto := map[string]string{}
+	for _, t := range tunnels {
+		proto[t.ID] = t.Protocol
+	}
+	seen := map[string]bool{}
+	for _, m := range a.Members {
+		p, ok := proto[m]
+		switch {
+		case !ok:
+			return fmt.Errorf("auto: member %q is not a tunnel of the snapshot", m)
+		case config.HasSession(p):
+			return fmt.Errorf("auto: member %q has a session of its own (%s); auto select works with proxy servers", m, p)
+		case seen[m]:
+			return fmt.Errorf("auto: member %q listed twice", m)
+		}
+		seen[m] = true
+	}
+	for name, v := range map[string][3]int{
+		"active_count": {a.ActiveCount, 0, MaxAutoActive}, "tolerance_ms": {a.ToleranceMS, 0, 5000}, "tolerance_pct": {a.TolerancePct, 0, 100},
+		"min_stay_sec": {a.MinStaySec, 0, 3600}, "jitter_weight": {a.JitterWeight, 0, 5}, "max_switches": {a.MaxSwitches, 0, 30},
+		"timeout_sec": {a.TimeoutSec, 0, int(MaxTestTimeout / time.Second)}, "sticky_ttl_sec": {a.StickyTTLSec, 0, 86400},
+	} {
+		if v[0] < v[1] || v[0] > v[2] {
+			return fmt.Errorf("auto: %s must be from %d to %d", name, v[1], v[2])
+		}
+	}
+	if a.IntervalSec != 0 && (a.IntervalSec < 30 || a.IntervalSec > 86400) {
+		return errors.New("auto: interval_sec must be 0 or from 30 to 86400")
+	}
+	return TestOptions{URL: a.URL}.Validate()
+}
+
 // TestOptions is how the app wants a test done. The zero value is a connect test to the service's own address.
 type TestOptions struct {
 	Method string // "" is connect
@@ -469,8 +628,8 @@ func (o TestOptions) Validate() error {
 		return nil
 	}
 	u, err := url.Parse(o.URL)
-	if err != nil || len(o.URL) > maxTestURLLen || u.Scheme != "https" || u.Hostname() == "" || u.User != nil {
-		return errors.New("the test address must be an https address")
+	if err != nil || len(o.URL) > maxTestURLLen || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" || u.User != nil {
+		return errors.New("the test address must be an http or https address")
 	}
 	return nil
 }

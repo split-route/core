@@ -130,6 +130,14 @@ func (a *Supervisor) Apply(s api.Snapshot) error {
 		a.host.retry(id)
 	}
 	a.host.setBootstrap(a.bootstrapFor(s))
+	// With auto select the service owns the pick: Selected is only where it starts, so a repeated snapshot never undoes a move.
+	s.Selected = autoSelected(a.auto, s)
+	ids := make([]string, 0, len(s.Tunnels))
+	for _, t := range s.Tunnels {
+		ids = append(ids, t.ID)
+	}
+	a.tests.keep(ids)
+	a.latency.configure(s.Latency)
 	a.host.setSelected(s.Selected)
 	a.host.setFinal(s.Final)
 	a.host.setBlockQUIC(s.BlockQUIC && s.ListsOn)
@@ -434,12 +442,25 @@ func checkProfile(text []byte) (openvpn.Profile, error) {
 // Test measures the tunnels the app names: a request through each (host.test) or a connect or ping to its server (probe.go).
 func (a *Supervisor) Test(ids []string, o api.TestOptions) map[string]api.TestResult {
 	if o.Method == api.TestTCP || o.Method == api.TestICMP {
-		return a.probe(ids, o)
+		res := a.probe(ids, o)
+		a.tests.add(ids, res, o)
+		return res
 	}
-	return a.host.test(ids, o)
+	res := a.host.test(ids, o)
+	a.tests.add(ids, res, o)
+	a.auto.observe(ids, res, o)
+	return res
 }
 
 // Answer gives a running tunnel the credentials of a challenge it is waiting for.
 func (a *Supervisor) Answer(id string, c api.Credentials) error {
 	return a.host.answer(id, status.ChallengeResponse{Username: c.User, Password: c.Pass})
+}
+
+// autoSelected is the default tunnel of a snapshot: what auto select chose when the snapshot carries a spec, else Selected.
+func autoSelected(c *autoCtl, s api.Snapshot) string {
+	if pick := c.configure(s.Auto, s.Selected); pick != "" {
+		return pick
+	}
+	return s.Selected
 }

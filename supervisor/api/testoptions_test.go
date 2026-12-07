@@ -15,7 +15,7 @@ func TestTestOptionsValidate(t *testing.T) {
 		{"zero value", TestOptions{}, true},
 		{"tcp", TestOptions{Method: TestTCP}, true},
 		{"https url", TestOptions{URL: "https://www.gstatic.com/generate_204"}, true},
-		{"http url", TestOptions{URL: "http://example.com/x"}, false},
+		{"http url", TestOptions{URL: "http://example.com/x"}, true},
 		{"file url", TestOptions{URL: "file:///etc/passwd"}, false},
 		{"no scheme", TestOptions{URL: "example.com"}, false},
 		{"user info", TestOptions{URL: "https://u:p@example.com/"}, false},

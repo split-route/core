@@ -46,6 +46,10 @@ type Config struct {
 	// Default is the tunnel's ID that carries unmatched traffic and lists that
 	// name no tunnel. Empty: the first tunnel.
 	Default string `json:"default,omitempty"`
+	// Pool, when set, spreads the connections that go to the default tunnel over these tunnels, one connection at a time (auto select's
+	// round robin, consistent hash and sticky kinds). Default stays a real tunnel: it is the one status and tests refer to. Not part
+	// of Build's output: it is applied while the engine runs.
+	Pool *Pool `json:"pool,omitempty"`
 	// Final is where traffic that no list matches goes. The zero value is the
 	// default tunnel.
 	Final Final `json:"final,omitempty"`
@@ -294,6 +298,26 @@ func (c Config) Validate() error {
 			return fmt.Errorf("tunnel %q listed twice", t.ID)
 		}
 		tunnels[t.ID] = true
+	}
+	if p := c.Pool; p != nil {
+		switch p.Strategy {
+		case "round_robin", "consistent_hash", "sticky":
+		default:
+			return fmt.Errorf("pool: unknown strategy %q", p.Strategy)
+		}
+		if len(p.Members) == 0 {
+			return fmt.Errorf("pool: no members")
+		}
+		seen := map[string]bool{}
+		for _, m := range p.Members {
+			if !tunnels[m] || seen[m] {
+				return fmt.Errorf("pool: tunnel %q does not exist or is listed twice", m)
+			}
+			seen[m] = true
+		}
+		if p.TTLSec < 0 || p.TTLSec > 86400 {
+			return fmt.Errorf("pool: ttl_sec must be 0 to 86400")
+		}
 	}
 	if c.Default != "" && !tunnels[c.Default] {
 		return fmt.Errorf("default tunnel %q does not exist", c.Default)
@@ -623,3 +647,10 @@ func deniedKey(v any) string {
 
 // HasEndpoint is whether the protocol is a sing-box endpoint (WireGuard, OpenVPN, OpenConnect) and not an outbound.
 func HasEndpoint(name string) bool { return protocols[name].endpoint }
+
+// Pool is a set of tunnels that share the default route, one connection at a time.
+type Pool struct {
+	Strategy string   `json:"strategy"`          // round_robin, consistent_hash or sticky
+	Members  []string `json:"members"`           // tunnel IDs
+	TTLSec   int      `json:"ttl_sec,omitempty"` // sticky: how long a site keeps its server; 0 is ten minutes
+}

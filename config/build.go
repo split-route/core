@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 
 	"github.com/split-route/core/rules"
@@ -25,6 +26,15 @@ import (
 // switch of the selector, never a restart.
 
 func TunnelTag(id string) string { return "t-" + id }
+
+// TunnelID is the tunnel a tag from TunnelTag names.
+func TunnelID(tag string) string { return strings.TrimPrefix(tag, "t-") }
+
+// PoolTag is the outbound that spreads connections over auto select's servers (see Config.Pool). It is in every build.
+const PoolTag = "pool"
+
+// PoolType is its sing-box type, registered by the engine.
+const PoolType = "splitroute-pool"
 
 // stlsTag is the ShadowTLS outbound a server goes through. A tunnel ID has no "/", so no other tag can be this one, and the host
 // maps an error naming it back to the server (see the daemon's badTunnelRE).
@@ -223,7 +233,10 @@ func Build(c Config) ([]byte, error) {
 	}
 	// interrupt_exist_connections: after a switch, connections that were open
 	// through the old tunnel are closed, so nothing keeps using it.
-	outbounds = append(outbounds, map[string]any{"type": "selector", "tag": SelectorTag, "outbounds": members, "interrupt_exist_connections": true})
+	// The pool has every tunnel as a candidate, whatever the settings: whether it carries traffic is the selector's choice, made while
+	// the engine runs (Config.Pool), so Build's output never depends on it.
+	outbounds = append(outbounds, map[string]any{"type": PoolType, "tag": PoolTag, "outbounds": members})
+	outbounds = append(outbounds, map[string]any{"type": "selector", "tag": SelectorTag, "outbounds": append(slices.Clone(members), PoolTag), "interrupt_exist_connections": true})
 
 	tun := c.Inbound.Mode != "proxy"
 	routeRules := []map[string]any{{"action": "sniff"}}

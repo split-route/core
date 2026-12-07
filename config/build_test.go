@@ -191,8 +191,18 @@ func TestBuildRouting(t *testing.T) {
 		}
 	}
 	if sel == nil || sel["type"] != "selector" || sel["interrupt_exist_connections"] != true ||
-		!reflect.DeepEqual(sel["outbounds"], []any{"t-office", "t-home"}) {
+		!reflect.DeepEqual(sel["outbounds"], []any{"t-office", "t-home", PoolTag}) {
 		t.Errorf("selector = %v", sel)
+	}
+	// The pool is always built, with every tunnel as a candidate, so turning auto select's pool on never restarts the engine.
+	var pl map[string]any
+	for _, o := range cfg["outbounds"].([]any) {
+		if m := o.(map[string]any); m["tag"] == PoolTag {
+			pl = m
+		}
+	}
+	if pl == nil || pl["type"] != PoolType || !reflect.DeepEqual(pl["outbounds"], []any{"t-office", "t-home"}) {
+		t.Errorf("pool = %v", pl)
 	}
 	if _, ok := sel["default"]; ok {
 		t.Error("the selector has a default: the choice must not be part of the built config")
@@ -730,6 +740,29 @@ func TestBuildTLSFragment(t *testing.T) {
 		}
 		if tl := got[TunnelTag(id)]; tl != nil && (tl["fragment"] == true || tl["record_fragment"] == true) {
 			t.Errorf("%s must not get it: %v", id, tl)
+		}
+	}
+}
+
+func TestPoolDoesNotChangeTheBuild(t *testing.T) {
+	c := baseConfig(t)
+	ids := []string{"office", "home"}
+	plain, err := Build(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.Pool = &Pool{Strategy: "sticky", Members: ids}
+	pooled, err := Build(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(plain) != string(pooled) {
+		t.Error("the pool changed the built config: turning it on would restart the engine")
+	}
+	for _, bad := range []*Pool{{Strategy: "x", Members: ids}, {Strategy: "sticky"}, {Strategy: "sticky", Members: []string{"zz"}}, {Strategy: "sticky", Members: []string{"home", "home"}}} {
+		c.Pool = bad
+		if err := c.Validate(); err == nil {
+			t.Errorf("pool %+v was accepted", bad)
 		}
 	}
 }

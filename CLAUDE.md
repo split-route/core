@@ -1,6 +1,8 @@
 # CLAUDE.md
 
-`split-route/core`: the rewrite of the engine library. Stateless: no DB, no UI, no OS firewall code, no scheduling.
+`split-route/core`: the rewrite of the engine library. Stateless: no DB, no UI, no OS firewall code. The one thing it schedules is auto select (`supervisor/auto.go`): it tests the
+members of the snapshot's `Auto` spec and moves the default route, and keeps nothing between runs (every snapshot restates the spec,
+and `Selected` is only where it starts).
 The old engine is `split-route/legacy-core` (fixes only); code is moved from it package by package, with its tests,
 never rewritten from scratch (the tests carry the security rules).
 

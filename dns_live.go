@@ -18,6 +18,7 @@ import (
 	"github.com/sagernet/sing/common/json"
 	"github.com/sagernet/sing/service"
 	"github.com/split-route/core/config"
+	"github.com/split-route/core/internal/pool"
 )
 
 // The resolver the tunnels use (config.DNS.Remote and Type) is a transport of our own, so changing it is a swap inside the running
@@ -231,6 +232,10 @@ func newContext(d config.DNS) (context.Context, *dnsSettings) {
 	set := &dnsSettings{typ: d.Type, server: d.Remote, port: d.Port, path: d.Path}
 	reg := include.DNSTransportRegistry()
 	boxDNS.RegisterTransport[liveDNSOptions](reg, "splitroute-live", set.construct)
-	return box.Context(context.Background(), include.InboundRegistry(), include.OutboundRegistry(), include.EndpointRegistry(), reg,
-		include.ServiceRegistry(), include.CertificateProviderRegistry()), set
+	obs := include.OutboundRegistry()
+	registerPool(obs)
+	ctx := box.Context(context.Background(), include.InboundRegistry(), obs, include.EndpointRegistry(), reg,
+		include.ServiceRegistry(), include.CertificateProviderRegistry())
+	service.MustRegisterPtr(ctx, &poolState{picker: pool.New()})
+	return ctx, set
 }

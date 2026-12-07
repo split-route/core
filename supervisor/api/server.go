@@ -114,6 +114,11 @@ func (s *supervisorServer) RouteTest(_ context.Context, r *pb.RouteTestRequest) 
 	return &pb.RouteResult{Kind: rr.Kind, List: rr.List, Action: string(rr.Action), Tunnel: rr.Tunnel, Notes: rr.Notes}, nil
 }
 
+func (s *supervisorServer) RunLatency(context.Context, *pb.RunLatencyRequest) (*pb.RunLatencyResponse, error) {
+	s.b.RunLatency()
+	return &pb.RunLatencyResponse{}, nil
+}
+
 func (s *supervisorServer) ExitIp(context.Context, *pb.ExitIpRequest) (*pb.ExitIpResponse, error) {
 	e, err := s.b.ExitIP()
 	if err != nil {

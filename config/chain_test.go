@@ -137,7 +137,7 @@ func TestBuildWritesTheDetoursOfChainsAndShadowTLS(t *testing.T) {
 			t.Errorf("the selector holds %v", m)
 		}
 	}
-	if len(members) != 4 {
+	if len(members) != 5 { // the four servers and the pool
 		t.Errorf("members = %v", members)
 	}
 }
