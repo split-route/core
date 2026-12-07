@@ -1,5 +1,5 @@
 // Package geo says which country an IP address is in, from a database embedded in the service (DB-IP Lite Country, see
-// NOTICE). Nothing is downloaded and nothing is asked of a third party: a server's address never leaves this Mac.
+// NOTICE). A server's address never leaves this Mac. Only the list of CDN ranges is refreshed from the network (cdn.go), and that request carries no address.
 package geo
 
 import (
@@ -38,11 +38,11 @@ func Open() (*DB, error) {
 
 func (d *DB) Close() { _ = d.r.Close() }
 
-// CDN is what Country answers for an address behind Cloudflare: not a country (XC is in the range ISO leaves for private use,
+// CDN is what Country answers for an address behind a CDN (see cdn.go): not a country (XC is in the range ISO leaves for private use,
 // so it can't be one), so the app shows a cloud and not a flag.
 const CDN = "XC"
 
-// Country is the two-letter code of the country `ip` is in. It is CDN for a Cloudflare address (the edge is not the server),
+// Country is the two-letter code of the country `ip` is in. It is CDN for a CDN's address (the edge is not the server),
 // and "" for what says nothing about where a server is: an address that isn't public (a poisoned or private answer) and
 // one the database doesn't know.
 func (d *DB) Country(ip netip.Addr) string {
@@ -80,17 +80,6 @@ func public(ip netip.Addr) bool {
 	}
 	return !inAny(bogons, ip)
 }
-
-// cloudflare is Cloudflare's published address ranges (https://www.cloudflare.com/ips/), as of 2026-11. A server behind
-// them is reached through an edge that can be anywhere; its own country is not in the address.
-var cloudflare = prefixes(
-	"173.245.48.0/20", "103.21.244.0/22", "103.22.200.0/22", "103.31.4.0/22", "141.101.64.0/18", "108.162.192.0/18",
-	"190.93.240.0/20", "188.114.96.0/20", "197.234.240.0/22", "198.41.128.0/17", "162.158.0.0/15", "104.16.0.0/13",
-	"104.24.0.0/14", "172.64.0.0/13", "131.0.72.0/22",
-	"2400:cb00::/32", "2606:4700::/32", "2803:f800::/32", "2405:b500::/32", "2405:8100::/32", "2a06:98c0::/29", "2c0f:f248::/32",
-)
-
-func cdn(ip netip.Addr) bool { return inAny(cloudflare, ip) }
 
 func prefixes(s ...string) []netip.Prefix {
 	out := make([]netip.Prefix, len(s))

@@ -191,7 +191,15 @@ message StatusResponse {
   AutoStatus auto = 14; // set while the snapshot carries an auto spec
   map<string, TestRecord> tested = 16; // the last test of each tunnel (API rev 32)
   LatencyStatus latency = 15; // the last latency measurement of the default tunnel (API rev 32)
+  map<string, ExitInfo> exits = 18; // where each server's own traffic leaves, by tunnel id, found through that server after a successful test
   ExitStatus exit = 17; // the address the internet sees through the default tunnel, looked up by the service (API rev 34); unset while unknown or when the route is a pool
+}
+
+message ExitInfo {
+  string ip = 1;
+  string country = 2;
+  string provider = 3;
+  int64 at_ms = 4;
 }
 
 message ExitStatus {
@@ -199,9 +207,10 @@ message ExitStatus {
   string country = 2;
   string tunnel = 3; // the tunnel it was looked up through
   int64 at_ms = 4;
+  string provider = 5; // see ExitIpResponse.provider
 }
 
-// How the default tunnel is measured: ten requests, every interval, when the connection comes up and when the tunnel changes.
+// How the default tunnel is measured: three requests, every interval, when the connection comes up and when the tunnel changes.
 message TestRecord {
   int32 ms = 1; // 0 with an error: no answer
   string error = 2;
@@ -338,6 +347,7 @@ message ExitIpRequest {}
 message ExitIpResponse {
   string ip = 1;
   string country = 2;
+  string provider = 3; // a known network's key (cloudflare, hetzner, ...) or empty (API rev 34)
 }
 
 message RestartRequest {}

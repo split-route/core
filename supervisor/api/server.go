@@ -130,7 +130,7 @@ func (s *supervisorServer) ExitIp(context.Context, *pb.ExitIpRequest) (*pb.ExitI
 	if err != nil {
 		return nil, fail(codes.FailedPrecondition, err)
 	}
-	return &pb.ExitIpResponse{Ip: e.IP, Country: e.Country}, nil
+	return &pb.ExitIpResponse{Ip: e.IP, Country: e.Country, Provider: e.Provider}, nil
 }
 
 func (s *supervisorServer) Restart(context.Context, *pb.RestartRequest) (*pb.RestartResponse, error) {

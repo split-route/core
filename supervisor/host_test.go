@@ -32,9 +32,20 @@ type fakeEngine struct {
 	testErrs  map[string]error         // tunnel ID → the error its request fails with
 	tests     map[string]time.Duration // tunnel ID → how long its request takes; absent: no answer
 	fetched   map[string][]byte        // address → the body Fetch returns
+	via       map[string][]byte        // id + " " + address → the body FetchVia returns
 	hang      chan struct{}            // a test with no answer waits on this instead of its context (a deaf dial)
 	poolFail  func(string)             // what OnPoolFail was given
 	carriedN  int64                    // what Carried reports
+}
+
+// FetchVia answers from via, keyed by the tunnel's id, a space and the address.
+func (e *fakeEngine) FetchVia(_ context.Context, id, link string, _ int64) ([]byte, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if b, ok := e.via[id+" "+link]; ok {
+		return b, nil
+	}
+	return nil, errors.New("no answer")
 }
 
 func (e *fakeEngine) OnPoolFail(fn func(string)) { e.mu.Lock(); e.poolFail = fn; e.mu.Unlock() }
@@ -602,5 +613,20 @@ func TestEngineLogsHideCredentials(t *testing.T) {
 		if got := redactLog(in); got != want {
 			t.Errorf("redactLog(%q) = %q, want %q", in, got, want)
 		}
+	}
+}
+
+// Servers just added are still settling: a test asked for now gives them to the engine first, instead of failing as not loaded.
+func TestHostTestAppliesWhatIsStillSettling(t *testing.T) {
+	f := &fakes{}
+	h := newHost("/data/work", f.factory, nil)
+	h.settle = time.Hour
+	h.vpnOn, h.selected = true, "t1"
+	defer h.close()
+	h.connect("t1", "Office", opts("a", "pa"))
+	h.connect("t2", "Home", opts("b", "pb"))
+	h.testCtx(context.Background(), []string{"t2"}, api.TestOptions{TimeoutMS: 1000}, nil)
+	if f.count() != 1 || len(f.latest().last().Tunnels) != 2 {
+		t.Fatalf("engines %d: the servers were not given to the engine", f.count())
 	}
 }

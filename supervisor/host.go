@@ -97,6 +97,7 @@ type view struct {
 //   - The API answers from the engine's Status; events only prompt a re-read.
 type host struct {
 	newEngine   engineFactory
+	tested      func(id string) // told when a server answered a test (a lookup of its exit is queued); set at New
 	poolFail    func(id string) // told when a connection fails through a member of the auto select pool; set before the engine starts
 	workDir     string
 	settle      time.Duration
@@ -966,6 +967,11 @@ func (h *host) test(ids []string, o api.TestOptions) map[string]api.TestResult {
 func (h *host) testCtx(parent context.Context, ids []string, o api.TestOptions, each func(string, api.TestResult)) map[string]api.TestResult {
 	timeout := o.Timeout(h.testTimeout)
 	h.mu.Lock()
+	// A change that is still settling (servers just added) is given to the engine now: a tunnel that is wanted but not loaded yet
+	// would fail the test as not loaded.
+	if h.timer != nil && h.timer.Stop() {
+		h.applyLocked()
+	}
 	eng := h.eng
 	loaded := map[string]string{} // tunnel ID → the address to request
 	for _, w := range h.wanted {
@@ -1041,6 +1047,10 @@ func (h *host) testCtx(parent context.Context, ids []string, o api.TestOptions, 
 			mu.Unlock()
 			if each != nil {
 				each(id, r)
+			}
+			// The server answered: where it leaves is looked up apart from the test (queued, never waited for).
+			if h.tested != nil && r.Error == "" && r.MS > 0 {
+				h.tested(id)
 			}
 		}()
 	}

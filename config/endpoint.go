@@ -15,6 +15,9 @@ type Endpoint struct {
 	// UDP is set when the server speaks only UDP (WireGuard, Hysteria, TUIC, OpenVPN over UDP): a TCP connect to its port
 	// means nothing.
 	UDP bool
+	// Front is the host the transport asks for (a WebSocket, HTTPUpgrade or HTTP `Host`), when it is a name other than Host: behind a CDN
+	// it is the domain of the real server, while Host is a CDN address. Empty when there is none. Only a country lookup reads it.
+	Front string
 }
 
 // udpProtocols are the protocols that carry nothing over TCP.
@@ -31,6 +34,11 @@ func TunnelEndpoint(protocol string, options json.RawMessage) (Endpoint, error) 
 			Address string `json:"address"`
 			Port    any    `json:"port"`
 		} `json:"peers"`
+		Transport struct {
+			Type    string         `json:"type"`
+			Host    any            `json:"host"` // httpupgrade: a name; http: names
+			Headers map[string]any `json:"headers"`
+		} `json:"transport"`
 		Servers []struct {
 			Server     string `json:"server"`
 			ServerPort any    `json:"server_port"`
@@ -81,7 +89,32 @@ func TunnelEndpoint(protocol string, options json.RawMessage) (Endpoint, error) 
 	if o.Server == "" || !ok {
 		return Endpoint{}, errors.New("the server's address is missing")
 	}
-	return Endpoint{Host: o.Server, Port: port, UDP: udpProtocols[protocol]}, nil
+	return Endpoint{Host: o.Server, Port: port, UDP: udpProtocols[protocol], Front: transportHost(o.Server, o.Transport.Type, o.Transport.Host, o.Transport.Headers)}, nil
+}
+
+// transportHost is the host a WebSocket, HTTPUpgrade or HTTP transport asks for, or "" when there is none or it is the server's own.
+// A TLS server name is not read: it is often a decoy (a popular site's name), and so is no sign of where the server is.
+func transportHost(server, typ string, host any, headers map[string]any) string {
+	var v any
+	switch typ {
+	case "ws":
+		for k, h := range headers {
+			if strings.EqualFold(k, "host") {
+				v = h
+			}
+		}
+	case "httpupgrade", "http":
+		v = host
+	}
+	if l, ok := v.([]any); ok && len(l) > 0 {
+		v = l[0]
+	}
+	s, _ := v.(string)
+	s = strings.TrimSpace(s)
+	if s == "" || strings.EqualFold(s, server) {
+		return ""
+	}
+	return s
 }
 
 // portNumber reads a JSON port (a number or a numeric string) in 1-65535.

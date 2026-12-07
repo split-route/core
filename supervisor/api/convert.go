@@ -106,8 +106,14 @@ func statusToPB(s Status) *pb.StatusResponse {
 	if l := s.Latency; l != nil {
 		r.Latency = &pb.LatencyStatus{Tunnel: l.Tunnel, AtMs: l.AtMS, PingMs: int32(l.PingMS), JitterMs: int32(l.JitterMS), LossPct: int32(l.LossPct), Sent: int32(l.Sent), Running: l.Running}
 	}
+	if len(s.Exits) > 0 {
+		r.Exits = make(map[string]*pb.ExitInfo, len(s.Exits))
+		for id, x := range s.Exits {
+			r.Exits[id] = &pb.ExitInfo{Ip: x.IP, Country: x.Country, Provider: x.Provider, AtMs: x.AtMS}
+		}
+	}
 	if x := s.Exit; x != nil {
-		r.Exit = &pb.ExitStatus{Ip: x.IP, Country: x.Country, Tunnel: x.Tunnel, AtMs: x.AtMS}
+		r.Exit = &pb.ExitStatus{Ip: x.IP, Country: x.Country, Provider: x.Provider, Tunnel: x.Tunnel, AtMs: x.AtMS}
 	}
 	if a := s.Auto; a != nil {
 		r.Auto = &pb.AutoStatus{Current: a.Current, Active: a.Active, Results: make(map[string]int32, len(a.Results)), PassAtMs: a.PassAtMS, Checking: a.Checking, Note: a.Note, SwitchFrom: a.SwitchFrom, SwitchReason: a.SwitchReason, SwitchAtMs: a.SwitchAtMS, Pooled: a.Pooled}

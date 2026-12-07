@@ -408,14 +408,26 @@ type Status struct {
 	Latency *LatencyStatus `json:"latency,omitempty"`
 	// Exit is the address the internet sees through the default tunnel, looked up by the service; nil while unknown, and for a pool.
 	Exit *ExitStatus `json:"exit,omitempty"`
+	// Exits is where each server's own traffic leaves, by tunnel ID, as the service found out through that server after a successful test;
+	// what the app draws the server's flag and network mark from. Absent for a server not looked up yet.
+	Exits map[string]ExitInfo `json:"exits,omitempty"`
+}
+
+// ExitInfo is the exit of one server.
+type ExitInfo struct {
+	IP       string `json:"ip"`
+	Country  string `json:"country,omitempty"`
+	Provider string `json:"provider,omitempty"` // see ExitIP
+	AtMS     int64  `json:"at_ms"`
 }
 
 // ExitStatus is the service's last lookup of the exit address, for the tunnel it went through.
 type ExitStatus struct {
-	IP      string `json:"ip"`
-	Country string `json:"country,omitempty"`
-	Tunnel  string `json:"tunnel"`
-	AtMS    int64  `json:"at_ms"`
+	IP       string `json:"ip"`
+	Country  string `json:"country,omitempty"`
+	Provider string `json:"provider,omitempty"` // see ExitIP
+	Tunnel   string `json:"tunnel"`
+	AtMS     int64  `json:"at_ms"`
 }
 
 // TestRecord is the last test of a tunnel: its answer, when it ended, and the way it was measured (so the app shows only the ones
@@ -449,7 +461,7 @@ func (l LatencySpec) validate() error {
 	return TestOptions{Method: l.Method, URL: l.URL, TimeoutMS: l.TimeoutMS}.Validate()
 }
 
-// LatencyStatus is the measurement of the default tunnel: ten requests, summed up as the app's card shows them.
+// LatencyStatus is the measurement of the default tunnel: three requests, summed up as the app's card shows them.
 type LatencyStatus struct {
 	Tunnel   string `json:"tunnel"`
 	AtMS     int64  `json:"at_ms"`
@@ -711,6 +723,9 @@ const MaxLocateIDs = 64
 type ExitIP struct {
 	IP      string `json:"ip"`
 	Country string `json:"country,omitempty"`
+	// Provider is a known network's key (cloudflare, hetzner, ...), from the name of the network that owns the address; "" when it is
+	// none of those. The name itself never leaves the service: it is text from a third party.
+	Provider string `json:"provider,omitempty"`
 }
 
 // TestResult is one tunnel's connectivity test: the time of one request through it in

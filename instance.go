@@ -552,6 +552,18 @@ func (e *Instance) Test(ctx context.Context, id, link string) (time.Duration, er
 // made by the tunnel. It is for what an app wants to know about the connection itself, such as the address the
 // internet sees. It never holds the lifecycle lock while it waits.
 func (e *Instance) Fetch(ctx context.Context, link string, max int64) ([]byte, error) {
+	return e.fetch(ctx, "", link, max)
+}
+
+// FetchVia is Fetch through tunnel id, which must be loaded in the running engine: what that server's own exit looks like.
+func (e *Instance) FetchVia(ctx context.Context, id, link string, max int64) ([]byte, error) {
+	if id == "" {
+		return nil, errors.New("a tunnel is needed")
+	}
+	return e.fetch(ctx, id, link, max)
+}
+
+func (e *Instance) fetch(ctx context.Context, id, link string, max int64) ([]byte, error) {
 	u, err := url.Parse(link)
 	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil {
 		return nil, errors.New("the address must be an https address")
@@ -562,8 +574,15 @@ func (e *Instance) Fetch(ctx context.Context, link string, max int64) ([]byte, e
 	if inst == nil {
 		return nil, errors.New("the engine isn't running")
 	}
-	ob, ok := inst.Outbound().Outbound(config.SelectorTag)
+	tag := config.SelectorTag
+	if id != "" {
+		tag = config.TunnelTag(id)
+	}
+	ob, ok := inst.Outbound().Outbound(tag)
 	if !ok {
+		if id != "" {
+			return nil, fmt.Errorf("tunnel %q is not loaded", id)
+		}
 		return nil, errors.New("no tunnel is selected")
 	}
 	client := &http.Client{Transport: &http.Transport{

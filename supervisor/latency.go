@@ -10,15 +10,15 @@ import (
 	"github.com/split-route/core/supervisor/api"
 )
 
-// The latency of the default tunnel, measured by the service so the app shows the last result whenever it opens: ten requests one
-// after another, summed up as the app's card shows them (ping is the median of the answers, jitter the mean difference between
-// consecutive answers, loss the share without one; the first three all failing stops the run). A run starts when the connection comes
+// The latency of the default tunnel, measured by the service so the app shows the last result whenever it opens: three requests one
+// after another, as many as auto select's jitter sample (ping is the median of the answers, jitter the mean difference between
+// consecutive answers, loss the share without one). A run starts when the connection comes
 // up, when the default tunnel changes (the person chose another, or auto select moved), every interval, and when the app asks.
 
 const (
-	latencyRuns     = 10
-	latencySettle   = 3 * time.Second // after the connection comes up or the tunnel changes, so a burst of changes is one run
-	latencyInterval = 10 * time.Minute
+	latencyRuns     = 3                   // the samples auto select takes of a member for its jitter
+	latencySettle   = 3 * time.Second     // after the connection comes up or the tunnel changes, so a burst of changes is one run
+	latencyInterval = autoDefaultInterval // auto select's full pass
 )
 
 // latencyHost is what the runner needs of the supervisor; the tests give it a fake.
@@ -124,7 +124,6 @@ func (c *latencyCtl) run(id string, spec api.LatencySpec, interval time.Duration
 			ms = r.MS
 		}
 		times = append(times, ms)
-		stop := len(times) == 3 && !slices.ContainsFunc(times, func(t int) bool { return t > 0 })
 		c.mu.Lock()
 		if c.host.defaultTunnel() != id { // the default moved while it ran: these numbers are another tunnel's
 			c.running = false
@@ -134,7 +133,7 @@ func (c *latencyCtl) run(id string, spec api.LatencySpec, interval time.Duration
 		sum := summarize(times)
 		sum.Tunnel, sum.AtMS = id, c.now().UnixMilli()
 		c.result = &sum
-		if len(times) == latencyRuns || stop {
+		if len(times) == latencyRuns {
 			c.running = false
 			c.dueAt = c.now().Add(interval)
 			c.mu.Unlock()
@@ -200,7 +199,7 @@ func (h *host) defaultTunnel() string {
 }
 
 // latencyMeasurer adapts the supervisor to latencyHost: a request goes through the engine, a TCP connect or a ping to the server
-// (probe.go). It does not tell auto select: a ten-request run is not the single measurement auto select ranks by.
+// (probe.go). It does not tell auto select: a three-request run is not the single measurement auto select ranks by.
 type latencyMeasurer struct{ a *Supervisor }
 
 func (m latencyMeasurer) ready() bool           { return m.a.host.ready() }

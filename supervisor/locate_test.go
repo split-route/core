@@ -49,3 +49,30 @@ func TestServerCountries(t *testing.T) {
 		t.Errorf("%d lookups, want 5 (fi.example once for two servers)", n)
 	}
 }
+
+// A server whose address is a CDN's is placed by the host its transport names; one that isn't is placed by its address.
+func TestServerCountriesUseTheTransportHostBehindACDN(t *testing.T) {
+	a, _ := testApp(t)
+	a.endpoints = map[string]config.Endpoint{
+		"edge":    {Host: "edge.example", Port: 443, Front: "real.example"}, // CDN address, real host known
+		"direct":  {Host: "fi.example", Port: 443, Front: "decoy.example"},  // not a CDN: the host is ignored
+		"cdnhost": {Host: "edge.example", Port: 443, Front: "cdn2.example"}, // the host is behind a CDN too
+		"nofront": {Host: "edge.example", Port: 443},
+	}
+	answers := map[string]string{"edge.example": "104.16.1.1", "fi.example": "65.109.211.117", "real.example": "2a01:4f8:1c1c:c5ac::1", "decoy.example": "8.8.8.8", "cdn2.example": "104.16.2.2"}
+	old := resolve
+	resolve = func(_ context.Context, _ Network, host string, _ int, _ string) (netip.Addr, error) {
+		if s, ok := answers[host]; ok {
+			return netip.MustParseAddr(s), nil
+		}
+		return netip.Addr{}, errors.New("no such name")
+	}
+	t.Cleanup(func() { resolve = old })
+	got := a.ServerCountries([]string{"edge", "direct", "cdnhost", "nofront"})
+	want := map[string]string{"edge": "DE", "direct": "FI", "cdnhost": "XC", "nofront": "XC"}
+	for id, c := range want {
+		if got[id] != c {
+			t.Errorf("%s: %q, want %q", id, got[id], c)
+		}
+	}
+}

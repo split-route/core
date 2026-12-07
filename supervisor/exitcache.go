@@ -57,7 +57,7 @@ func (c *exitCtl) note(tunnel string, e api.ExitIP) {
 	if tunnel == "" || tunnel != c.tunnel || e.IP == "" {
 		return
 	}
-	c.res = &api.ExitStatus{IP: e.IP, Country: e.Country, Tunnel: tunnel, AtMS: c.now().UnixMilli()}
+	c.res = &api.ExitStatus{IP: e.IP, Country: e.Country, Provider: e.Provider, Tunnel: tunnel, AtMS: c.now().UnixMilli()}
 	c.fails, c.dueAt = 0, c.now().Add(exitRefresh)
 }
 
@@ -91,7 +91,7 @@ func (c *exitCtl) tick() {
 		c.dueAt = c.now().Add(min(exitRetryMax, exitRetry<<min(c.fails-1, 4)))
 		return
 	}
-	c.res = &api.ExitStatus{IP: e.IP, Country: e.Country, Tunnel: cur, AtMS: c.now().UnixMilli()}
+	c.res = &api.ExitStatus{IP: e.IP, Country: e.Country, Provider: e.Provider, Tunnel: cur, AtMS: c.now().UnixMilli()}
 	c.fails, c.dueAt = 0, c.now().Add(exitRefresh)
 }
 

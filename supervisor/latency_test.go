@@ -79,7 +79,7 @@ func TestLatencyRunsAfterTheConnectionComesUpAndAgainEveryInterval(t *testing.T)
 	*clock = clock.Add(latencySettle)
 	c.tick()
 	st := c.status()
-	if st == nil || st.Tunnel != "t1" || st.Sent != 10 || st.PingMS != 100 || st.Running || st.AtMS == 0 {
+	if st == nil || st.Tunnel != "t1" || st.Sent != 3 || st.PingMS != 110 || st.Running || st.AtMS == 0 {
 		t.Fatalf("status %+v", st)
 	}
 	calls := f.calls["t1"]
@@ -90,12 +90,12 @@ func TestLatencyRunsAfterTheConnectionComesUpAndAgainEveryInterval(t *testing.T)
 	}
 	*clock = clock.Add(time.Second)
 	c.tick()
-	if f.calls["t1"] != calls+10 {
-		t.Fatalf("calls %d, want %d", f.calls["t1"], calls+10)
+	if f.calls["t1"] != calls+3 {
+		t.Fatalf("calls %d, want %d", f.calls["t1"], calls+3)
 	}
 }
 
-func TestLatencyFirstThreeFailuresStopTheRun(t *testing.T) {
+func TestLatencyAllFailuresStillEndTheRun(t *testing.T) {
 	c, f, clock := latencyFixture()
 	c.tick()
 	*clock = clock.Add(latencySettle)
@@ -146,7 +146,7 @@ func TestLatencyDropsNumbersOfAnotherTunnelWhenTheDefaultMovesMidRun(t *testing.
 }
 
 func TestLatencyManualRequestRunsNowAndStayedQuietWhileOff(t *testing.T) {
-	c, f, clock := latencyFixture(70, 70, 70, 70, 70, 70, 70, 70, 70, 70, 80, 80, 80, 80, 80, 80, 80, 80, 80, 80)
+	c, f, clock := latencyFixture(70, 70, 70, 80, 80, 80)
 	f.off = true
 	c.request()
 	c.tick()
@@ -198,7 +198,7 @@ func TestSupervisorMeasuresTheDefaultTunnelOnItsOwn(t *testing.T) {
 	clock = clock.Add(latencySettle)
 	a.latency.tick()
 	st := a.Status().Latency
-	if st == nil || st.Tunnel != "t1" || st.PingMS != 80 || st.Sent != 10 {
+	if st == nil || st.Tunnel != "t1" || st.PingMS != 80 || st.Sent != 3 {
 		t.Fatalf("status %+v", st)
 	}
 	a.RunLatency()

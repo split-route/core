@@ -141,6 +141,7 @@ func (a *Supervisor) Apply(s api.Snapshot) error {
 		ids = append(ids, t.ID)
 	}
 	a.tests.keep(ids)
+	a.exits.keep(ids)
 	a.latency.configure(s.Latency)
 	a.host.setSelected(s.Selected)
 	a.host.setFinal(s.Final)

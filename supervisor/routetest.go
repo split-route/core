@@ -132,6 +132,24 @@ func exitIPv4(eng Engine) (api.ExitIP, error) {
 	return out, nil
 }
 
+// exitInfoURL also names the network that owns an address (its path is the address).
+const exitInfoURL = "https://ipwho.is/"
+
+// withProvider names the network of the address when the service that answered didn't: one more, best-effort, request.
+func withProvider(eng Engine, e api.ExitIP) api.ExitIP {
+	if e.Provider != "" || e.IP == "" {
+		return e
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+	defer cancel()
+	if body, err := eng.Fetch(ctx, exitInfoURL+e.IP, exitMaxBody); err == nil {
+		if x, err := parseExit(body); err == nil && x.IP == e.IP {
+			e.Provider = x.Provider
+		}
+	}
+	return e
+}
+
 // ExitIP asks for the address the internet sees through the selected server, and its country; an answer is kept for the status.
 func (a *Supervisor) ExitIP() (api.ExitIP, error) {
 	tunnel := a.host.defaultTunnel()
@@ -142,8 +160,23 @@ func (a *Supervisor) ExitIP() (api.ExitIP, error) {
 	return e, err
 }
 
-// lookupExit is the lookup itself.
+// lookupExit is the lookup itself, with the network's name added when it can be found.
 func (a *Supervisor) lookupExit() (api.ExitIP, error) {
+	e, err := a.lookupExitAddress()
+	if err != nil {
+		return e, err
+	}
+	a.host.mu.Lock()
+	eng := a.host.eng
+	a.host.mu.Unlock()
+	if eng == nil {
+		return e, nil
+	}
+	return withProvider(eng, e), nil
+}
+
+// lookupExitAddress asks for the address and the country.
+func (a *Supervisor) lookupExitAddress() (api.ExitIP, error) {
 	a.host.mu.Lock()
 	eng := a.host.eng
 	v4 := a.host.blockIPv6
@@ -179,9 +212,16 @@ func (a *Supervisor) lookupExit() (api.ExitIP, error) {
 // Only an address and a two-letter code leave this function, whatever else the answer holds.
 func parseExit(body []byte) (api.ExitIP, error) {
 	var v struct {
-		IP          string `json:"ip"`
-		Country     string `json:"country"`
-		CountryCode string `json:"country_code"`
+		IP           string `json:"ip"`
+		Country      string `json:"country"`
+		CountryCode  string `json:"country_code"`
+		Org          string `json:"org"`          // ipapi.co, ipinfo.io
+		Organization string `json:"organization"` // api.ip.sb
+		ISP          string `json:"isp"`
+		Connection   struct {
+			Org string `json:"org"`
+			ISP string `json:"isp"`
+		} `json:"connection"` // ipwho.is
 	}
 	if err := json.Unmarshal(body, &v); err != nil {
 		return api.ExitIP{}, errors.New("the answer isn't what was expected")
@@ -190,7 +230,7 @@ func parseExit(body []byte) (api.ExitIP, error) {
 	if err != nil {
 		return api.ExitIP{}, errors.New("the answer has no address")
 	}
-	out := api.ExitIP{IP: ip.Unmap().String()}
+	out := api.ExitIP{IP: ip.Unmap().String(), Provider: providerKey(strings.Join([]string{v.Org, v.Organization, v.ISP, v.Connection.Org, v.Connection.ISP}, " "))}
 	for _, c := range []string{v.CountryCode, v.Country} {
 		if len(c) == 2 && c[0] >= 'A' && c[0] <= 'Z' && c[1] >= 'A' && c[1] <= 'Z' {
 			out.Country = c

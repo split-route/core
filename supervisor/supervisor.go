@@ -89,6 +89,8 @@ type Supervisor struct {
 	tests   *testLog
 	hub     *hub        // the events Watch sends (hub.go)
 	exit    *exitCtl    // the address the internet sees, looked up by the service (exitcache.go)
+	exits   *exitsCtl   // where each server's own traffic leaves (exits.go)
+	workDir string      // the engine's files; the CDN list refreshed from the network is kept here
 	latency *latencyCtl // the default tunnel's latency, measured on a schedule (latency.go)
 	bootID  string      // new for every run: the app sends its snapshot when this changes
 
@@ -141,8 +143,13 @@ func New(c Config) (*Supervisor, error) {
 		traffic: newTrafficLog(),
 	}
 	s.traffic.load(filepath.Join(c.WorkDir, "traffic-log.json"))
+	loadCDN(c.WorkDir)
+	s.workDir = c.WorkDir
 	s.latency = newLatencyCtl(latencyMeasurer{s})
 	s.exit = newExitCtl(exitMeasurer{s})
+	s.exits = newExitsCtl(s.lookupVia)
+	s.exits.load(filepath.Join(c.WorkDir, "exits.json"))
+	h.tested = s.exits.enqueue
 	s.auto.cachePath = autoCachePath(c.WorkDir)
 	h.poolFail = s.auto.memberFailed
 	return s, nil
@@ -162,6 +169,7 @@ func (a *Supervisor) Status() api.Status {
 	s.Auto = a.auto.status()
 	s.Latency = a.latency.status()
 	s.Exit = a.exit.status()
+	s.Exits = a.exits.snapshot()
 	s.Tested = a.tests.snapshot()
 	a.mu.Lock()
 	s.AppliedAt, s.Lists = a.appliedAt, append([]api.ListCount{}, a.counts...) // never null: the app decodes an array
@@ -198,6 +206,8 @@ func (a *Supervisor) Run(ctx context.Context) error {
 	defer a.host.close() // the engine's tun goes away with the supervisor
 	go a.recordTraffic(ctx)
 	go a.watch(ctx)
+	a.exits.start(ctx)
+	go cdnLoop(ctx, a.workDir)
 	go a.auto.run(ctx)
 	go a.latency.loop(ctx)
 	go a.exit.loop(ctx)
