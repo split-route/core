@@ -1,3 +1,5 @@
+//go:build !windows
+
 // Package mobile runs the engine inside an Android app. Kotlin's VpnService owns the tunnel device and the system's network
 // callbacks and hands them to Go through [Platform]; the supervisor and its gRPC service are the desktop's, listening on a socket in
 // the app's private directory instead of a root service's. It is the only package built into the Android library (gomobile bind), so
