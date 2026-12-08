@@ -1,6 +1,7 @@
 package supervisor
 
 import (
+	"context"
 	"sync"
 	"time"
 
@@ -71,6 +72,13 @@ type loggedHost struct {
 
 func (h loggedHost) test(ids []string, o api.TestOptions) map[string]api.TestResult {
 	res := h.host.test(ids, o)
+	h.log.add(ids, res, o)
+	return res
+}
+
+// testEach is test with each result handed over as it is ready.
+func (h loggedHost) testEach(ids []string, o api.TestOptions, each func(string, api.TestResult)) map[string]api.TestResult {
+	res := h.host.testCtx(context.Background(), ids, o, each)
 	h.log.add(ids, res, o)
 	return res
 }

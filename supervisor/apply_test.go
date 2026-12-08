@@ -482,7 +482,7 @@ func TestTestUsesAnAddressForOpenVPN(t *testing.T) {
 	a.Test([]string{"t1", "t3"}, api.TestOptions{})
 	eng.mu.Lock()
 	defer eng.mu.Unlock()
-	if !strings.Contains(eng.testLinks["t1"], "cloudflare.com") || strings.Contains(eng.testLinks["t3"], "cloudflare.com") || !strings.HasPrefix(eng.testLinks["t3"], "http://1.1.1.1") {
+	if !strings.Contains(eng.testLinks["t1"], "captive.apple.com") || strings.Contains(eng.testLinks["t3"], "captive.apple.com") || !strings.HasPrefix(eng.testLinks["t3"], "http://1.1.1.1") {
 		t.Errorf("links = %v", eng.testLinks)
 	}
 }

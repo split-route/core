@@ -428,11 +428,14 @@ func Build(c Config) ([]byte, error) {
 		}
 	}
 	cfg := map[string]any{
-		"log":       map[string]any{"level": level, "timestamp": true},
-		"dns":       map[string]any{"servers": dnsServers, "rules": dnsRules, "final": dnsSelectorTag},
-		"inbounds":  []map[string]any{inbound},
-		"outbounds": outbounds,
-		"route":     route,
+		"log": map[string]any{"level": level, "timestamp": true},
+		// Servers' certificates are checked against Chrome's root list, not the system's: a stale or odd OS store (an old macOS) must not
+		// fail a handshake a browser would accept.
+		"certificate": map[string]any{"store": "chrome"},
+		"dns":         map[string]any{"servers": dnsServers, "rules": dnsRules, "final": dnsSelectorTag},
+		"inbounds":    []map[string]any{inbound},
+		"outbounds":   outbounds,
+		"route":       route,
 		// sing-box turns a cache file on by itself when the host passes a log writer (the
 		// engine does), and without a path it opens "cache.db" in the working directory:
 		// "/" for a service under launchd, which is read-only. So the path is always ours.

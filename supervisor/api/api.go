@@ -51,6 +51,15 @@ type Backend interface {
 type Event struct {
 	Status *Status
 	Speed  *SpeedSample
+	// AutoTest is one member's result of auto select's own test (API rev 35).
+	AutoTest *AutoTestEvent
+}
+
+// AutoTestEvent is a result of auto select's test of one tunnel.
+type AutoTestEvent struct {
+	ID     string
+	Result TestResult
+	AtMS   int64
 }
 
 // Watcher is what a backend needs for Watch (API rev 34). A backend without it answers Unimplemented and the app polls.

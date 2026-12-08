@@ -25,22 +25,19 @@ import (
 //     after a long idle time. The current server, the active set and the best of the last run's results are tested first, and
 //     decided on, so a large group has a set at once and the rest only improves it.
 //   - health: only the current server and the active set, every 30 seconds.
-//   - retest: a member that missed once is tested again after a few seconds, with the health pass that is due; so is a member of
-//     the set a connection failed through. A member leaves only on its second miss in a row; until then its last answer stands.
+//   - retest: a member of the set a connection failed through is tested again at once. A test is already tried twice by the host
+//     (a failure is repeated once), so a miss is a miss: the member has no answer until a test gets one.
 
 const (
 	autoTick         = 2 * time.Second
 	autoHealthEvery  = 30 * time.Second
-	autoRecheck      = 5 * time.Second // after the first miss of a member
+	autoRecheck      = 5 * time.Second // after a full pass in which nothing answered, once more
 	autoMissesToFail = 2               // misses in a row that make a member dead
 	autoIdleAfter    = 10 * time.Minute
 	autoNetSettle    = 2 * time.Second
 	autoFailGap      = 15 * time.Second // a member tested this lately is not tested again for a failed connection
 	autoCacheMaxAge  = 24 * time.Hour
 )
-
-// autoFallbackURLs are tried, in order, when a whole full pass finds nothing that answers with the address in use.
-var autoFallbackURLs = []string{"http://www.gstatic.com/generate_204", "http://captive.apple.com/hotspot-detect.html"}
 
 // autoHost is what the controller needs of the host; the tests give it a fake.
 type autoHost interface {
@@ -58,9 +55,16 @@ type autoHost interface {
 	note(msg string)
 }
 
+// eachTester is a host that can hand each result of a test over as it is ready (loggedHost); the tests' fake need not.
+type eachTester interface {
+	testEach(ids []string, o api.TestOptions, each func(string, api.TestResult)) map[string]api.TestResult
+}
+
 type autoCtl struct {
 	host autoHost
 	now  func() time.Time
+	// emit, when set, is given each member's result of auto select's own test as it is ready (the Watch stream). It must not block.
+	emit func(id string, r api.TestResult, at time.Time)
 
 	mu         sync.Mutex
 	spec       *api.AutoSpec
@@ -79,7 +83,6 @@ type autoCtl struct {
 	retryAt    time.Time
 	cached     map[string]autoSample // what the last run measured: orders the first tests and the first pick, never makes a member alive
 	cachePath  string                // "": nothing is kept
-	urlAlt     int                   // 0: the spec's address; n: autoFallbackURLs[n-1]
 	allFail    int                   // full passes in a row in which nothing answered
 	failed     chan string
 	lastBytes  int64
@@ -116,7 +119,7 @@ func (c *autoCtl) configure(spec *api.AutoSpec, seed string) string {
 			c.spec, c.opts, c.gen = nil, autoOpts{}, c.gen+1
 			c.current, c.samples, c.active = "", map[string]autoSample{}, nil
 			c.passAt, c.switchedAt, c.recent, c.nextFull, c.nextHealth = time.Time{}, time.Time{}, nil, time.Time{}, time.Time{}
-			c.misses, c.retry, c.urlAlt = map[string]int{}, map[string]bool{}, 0
+			c.misses, c.retry = map[string]int{}, map[string]bool{}
 			c.none, c.from, c.reason, c.switchAt = false, "", "", time.Time{}
 			c.pushPoolLocked()
 		}
@@ -146,7 +149,6 @@ func (c *autoCtl) configure(spec *api.AutoSpec, seed string) string {
 			delete(c.retry, id)
 		}
 	}
-	c.urlAlt = 0
 	c.loadCacheLocked()
 	c.active = slices.DeleteFunc(c.active, func(id string) bool { return !slices.Contains(c.opts.members, id) })
 	if !slices.Contains(c.opts.members, c.current) {
@@ -163,14 +165,6 @@ func (c *autoCtl) configure(spec *api.AutoSpec, seed string) string {
 	c.nextFull, c.nextHealth = time.Time{}, time.Time{} // a full pass at the next tick
 	c.pushPoolLocked()
 	return c.current
-}
-
-// urlLocked is the address the tests use now: the spec's, or a fallback after a pass in which nothing answered.
-func (c *autoCtl) urlLocked() string {
-	if c.urlAlt > 0 && c.urlAlt <= len(autoFallbackURLs) {
-		return autoFallbackURLs[c.urlAlt-1]
-	}
-	return c.opts.url
 }
 
 // memberFailed is told, from the engine's goroutines, that a connection through a member of the set failed. It only queues the
@@ -206,7 +200,7 @@ func (c *autoCtl) watchLocked(now time.Time, sig string) {
 	if !c.netAt.IsZero() && now.Sub(c.netAt) >= autoNetSettle {
 		c.netAt = time.Time{}
 		c.nextFull = now
-		c.urlAlt, c.allFail = 0, 0 // another network: the spec's address may work there
+		c.allFail = 0
 		c.note("auto: the network changed: testing every server")
 	}
 	if n, ok := c.host.carried(); ok {
@@ -214,7 +208,7 @@ func (c *autoCtl) watchLocked(now time.Time, sig string) {
 			c.lastBytes, c.lastActive = n, now
 			if c.idle {
 				c.idle = false
-				c.urlAlt, c.allFail = 0, 0
+				c.allFail = 0
 				c.nextFull = now // what the set was is as old as the pause
 				c.note("auto: traffic again after an idle time: testing every server")
 			}
@@ -251,7 +245,7 @@ func (c *autoCtl) tick() {
 		c.mu.Unlock()
 		return
 	}
-	o, gen, url := c.opts, c.gen, c.urlLocked()
+	o, gen, url := c.opts, c.gen, c.opts.url
 	var first, rest []string
 	switch {
 	case full:
@@ -273,12 +267,12 @@ func (c *autoCtl) tick() {
 	c.mu.Unlock()
 
 	to := api.TestOptions{URL: url, TimeoutMS: int(o.timeout / time.Millisecond)}
-	res := c.host.test(first, to)
+	res := c.runTest(first, to)
 	ids := first
 	if len(rest) > 0 {
 		// A large group: what matters most is decided on at once, the rest only improves it.
 		c.partial(gen, first, res)
-		more := c.host.test(rest, to)
+		more := c.runTest(rest, to)
 		ids = rest
 		all := maps.Clone(res)
 		maps.Copy(all, more)
@@ -295,6 +289,24 @@ func (c *autoCtl) tick() {
 		jit = c.jitterOf(c.topOf(res, o), res, to)
 	}
 	c.finish(gen, full, ids, res, jit, res)()
+}
+
+// runTest is host.test with each result passed to emit as it is ready.
+func (c *autoCtl) runTest(ids []string, to api.TestOptions) map[string]api.TestResult {
+	if c.emit == nil {
+		return c.host.test(ids, to)
+	}
+	each := func(id string, r api.TestResult) { c.emit(id, r, c.now()) }
+	if h, ok := c.host.(eachTester); ok {
+		return h.testEach(ids, to, each)
+	}
+	res := c.host.test(ids, to)
+	for _, id := range ids {
+		if r, ok := res[id]; ok {
+			each(id, r)
+		}
+	}
+	return res
 }
 
 // jitterOf is two more samples of the best few, for their jitter (gaming).
@@ -428,15 +440,9 @@ func notAnAnswer(r api.TestResult) bool {
 	return r.Error == "The VPN is off" || r.Error == "Not loaded"
 }
 
-// missed is a member that failed a test for the first time in a row.
-type missed struct {
-	id       string
-	wasAlive bool
-}
-
-// record stores the results of ids. A member that answered before keeps its last answer through its first miss (the test is
-// repeated soon, and only a second miss in a row makes it dead), so one timeout never changes the set. The caller holds mu.
-func (c *autoCtl) record(ids []string, res map[string]api.TestResult, at time.Time) (first []missed) {
+// record stores the results of ids. A miss is a miss: the host already tried the test twice, so the member has no answer until a test
+// gets one (and a member that answered before is not kept on its last answer). The caller holds mu.
+func (c *autoCtl) record(ids []string, res map[string]api.TestResult, at time.Time) {
 	for _, id := range ids {
 		r, ok := res[id]
 		if !ok || !slices.Contains(c.opts.members, id) {
@@ -450,38 +456,13 @@ func (c *autoCtl) record(ids []string, res map[string]api.TestResult, at time.Ti
 		if notAnAnswer(r) {
 			continue
 		}
-		prev := c.samples[id]
 		if r.Error == "" && r.MS > 0 {
-			c.samples[id] = autoSample{ms: r.MS, jitter: prev.jitter, at: at}
+			c.samples[id] = autoSample{ms: r.MS, jitter: c.samples[id].jitter, at: at}
 			delete(c.misses, id)
 			continue
 		}
 		c.misses[id]++
-		n := c.misses[id]
-		if prev.ms > 0 && n < autoMissesToFail {
-			first = append(first, missed{id, true})
-			continue
-		}
 		c.samples[id] = autoSample{at: at}
-		if n == 1 {
-			first = append(first, missed{id, false})
-		}
-	}
-	return first
-}
-
-// retryLocked queues the first misses for a second test: those that had an answer, and, with wantAll, the others too (a pass that left
-// the set short may only have met a busy moment).
-func (c *autoCtl) retryLocked(now time.Time, first []missed, wantAll bool) {
-	n := 0
-	for _, m := range first {
-		if m.wasAlive || wantAll {
-			c.retry[m.id] = true
-			n++
-		}
-	}
-	if n > 0 {
-		c.retryAt = now.Add(autoRecheck)
 	}
 }
 
@@ -493,7 +474,7 @@ func (c *autoCtl) partial(gen uint64, ids []string, res map[string]api.TestResul
 		return
 	}
 	now := c.now()
-	c.retryLocked(now, c.record(ids, res, now), false)
+	c.record(ids, res, now)
 	c.decideLocked(now)
 }
 
@@ -509,7 +490,7 @@ func (c *autoCtl) finish(gen uint64, full bool, ids []string, res map[string]api
 		return func() {}
 	}
 	now := c.now()
-	first := c.record(ids, res, now)
+	c.record(ids, res, now)
 	for id, j := range jitter {
 		s := c.samples[id]
 		s.jitter = j
@@ -520,7 +501,8 @@ func (c *autoCtl) finish(gen uint64, full bool, ids []string, res map[string]api
 	if full {
 		c.passAt = now
 		c.nextFull = now.Add(jittered(c.opts.interval))
-		// Nothing answered twice in a row, with the engine up: the address itself may be what is blocked. The next one is tried soon.
+		// Nothing answered, with the engine up: once more soon, in case it was a bad moment. The test address is never changed: it is
+		// the one every test of the app uses, so what Auto sees is what the person sees.
 		unanswered := len(all) > 0
 		for _, r := range all {
 			if r.Error == "" && r.MS > 0 || notAnAnswer(r) {
@@ -529,19 +511,10 @@ func (c *autoCtl) finish(gen uint64, full bool, ids []string, res map[string]api
 		}
 		if !unanswered {
 			c.allFail = 0
-		} else {
-			c.allFail++
-			switch {
-			case c.allFail >= autoMissesToFail && c.urlAlt < len(autoFallbackURLs):
-				c.urlAlt, c.allFail = c.urlAlt+1, 0
-				c.nextFull = now.Add(autoRecheck)
-				c.note("auto: nothing answered: testing with %s", c.urlLocked())
-			case c.allFail < autoMissesToFail:
-				c.nextFull = now.Add(autoRecheck) // once more, before blaming the address
-			}
+		} else if c.allFail++; c.allFail < autoMissesToFail {
+			c.nextFull = now.Add(autoRecheck)
 		}
 	}
-	c.retryLocked(now, first, full && answered < c.opts.active)
 	c.decideLocked(now)
 	if full && answered > 0 {
 		return c.cacheWriterLocked()
@@ -603,14 +576,14 @@ func (c *autoCtl) pushPoolLocked() {
 func (c *autoCtl) observe(ids []string, res map[string]api.TestResult, o api.TestOptions) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.spec == nil || c.checking || (o.URL != c.spec.URL && o.URL != c.urlLocked()) || !c.host.ready() {
+	if c.spec == nil || c.checking || o.URL != c.spec.URL || !c.host.ready() {
 		return
 	}
 	if o.Method != "" && o.Method != api.TestConnect {
 		return
 	}
 	now := c.now()
-	c.retryLocked(now, c.record(ids, res, now), false)
+	c.record(ids, res, now)
 	c.decideLocked(now)
 }
 

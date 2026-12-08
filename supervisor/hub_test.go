@@ -2,6 +2,7 @@ package supervisor
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"testing"
 	"time"
@@ -150,5 +151,88 @@ func TestATestThatIgnoresItsDeadlineCountsAsFailedAndTheRunGoesOn(t *testing.T) 
 	}
 	if d := time.Since(start); d > 7*time.Second {
 		t.Fatalf("the run took %v", d)
+	}
+}
+
+// Turning the VPN off ends the tests that run: a test holds a dial through the engine, and the engine must not wait for it.
+func TestTurningTheVPNOffEndsRunningTests(t *testing.T) {
+	a, f := testApp(t)
+	s := api.Snapshot{VPN: true, Selected: "t1", Tunnels: []api.TunnelSpec{proxy("t1", "Alpha"), proxy("t2", "Beta")}, LoadAll: true}
+	if err := a.Apply(s); err != nil {
+		t.Fatal(err)
+	}
+	applied2(t, a, f) // no test has an answer: each waits for its deadline
+	done := make(chan map[string]api.TestResult, 1)
+	start := time.Now()
+	go func() { done <- a.host.test([]string{"t1", "t2"}, api.TestOptions{TimeoutMS: 30000}) }()
+	time.Sleep(200 * time.Millisecond)
+	a.host.setVPN(false)
+	select {
+	case res := <-done:
+		if len(res) != 0 {
+			t.Errorf("a test cut short was reported: %+v", res)
+		}
+		if d := time.Since(start); d > 5*time.Second {
+			t.Errorf("the run took %v after the VPN went off", d)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the run did not end when the VPN was turned off")
+	}
+}
+
+// A test with no answer is made once more, with the same time: a slow first handshake is not a dead server.
+func TestATestWithNoAnswerIsTriedOnceMore(t *testing.T) {
+	a, f := testApp(t)
+	s := api.Snapshot{VPN: true, Selected: "t1", Tunnels: []api.TunnelSpec{proxy("t1", "Alpha"), proxy("t2", "Beta")}, LoadAll: true}
+	if err := a.Apply(s); err != nil {
+		t.Fatal(err)
+	}
+	e := applied2(t, a, f)
+	e.mu.Lock()
+	e.tests = map[string]time.Duration{"t1": 7 * time.Millisecond} // t2: no answer, ever
+	e.timeoutOnce = map[string]bool{"t1": true}                    // t1: no answer the first time only
+	e.mu.Unlock()
+	start := time.Now()
+	res := a.host.test([]string{"t1", "t2"}, api.TestOptions{TimeoutMS: 1000})
+	if res["t1"].MS != 7 || res["t1"].Error != "" {
+		t.Errorf("a slow first try was not repeated: %+v", res["t1"])
+	}
+	if res["t2"].Error != "Timeout" {
+		t.Errorf("a server with no answer: %+v", res["t2"])
+	}
+	e.mu.Lock()
+	n1, n2 := e.testCount["t1"], e.testCount["t2"]
+	e.mu.Unlock()
+	if n1 != 2 || n2 != 2 {
+		t.Errorf("tries: t1 %d, t2 %d, want 2 each", n1, n2)
+	}
+	if d := time.Since(start); d > 5*time.Second {
+		t.Errorf("the run took %v: with a 1 s deadline and a 3 s gap a dead server takes about 4 s", d)
+	}
+}
+
+// Any failure is tried once more, except what a second try cannot change (a refused sign-in is never repeated: that locks accounts).
+func TestAFailedTestIsTriedOnceMoreExceptARefusedSignIn(t *testing.T) {
+	a, f := testApp(t)
+	s := api.Snapshot{VPN: true, Selected: "t1", Tunnels: []api.TunnelSpec{proxy("t1", "Alpha"), proxy("t2", "Beta")}, LoadAll: true}
+	if err := a.Apply(s); err != nil {
+		t.Fatal(err)
+	}
+	e := applied2(t, a, f)
+	e.mu.Lock()
+	e.testErrs = map[string]error{
+		"t1": errors.New("unexpected HTTP response status: 404"),
+		"t2": errors.New("username or password refused by the server"),
+	}
+	e.mu.Unlock()
+	res := a.host.test([]string{"t1", "t2"}, api.TestOptions{TimeoutMS: 1000})
+	e.mu.Lock()
+	n1, n2 := e.testCount["t1"], e.testCount["t2"]
+	e.mu.Unlock()
+	if n1 != 2 || n2 != 1 {
+		t.Errorf("tries: t1 %d (want 2), t2 %d (want 1)", n1, n2)
+	}
+	if res["t1"].Error != "Failed" || res["t2"].Error != "Failed" {
+		t.Errorf("results %+v", res)
 	}
 }

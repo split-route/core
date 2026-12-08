@@ -19,23 +19,25 @@ import (
 // fakeEngine stands in for core.Instance: it records the configs it is given and
 // reports whatever status the test sets.
 type fakeEngine struct {
-	mu        sync.Mutex
-	cfgs      []config.Config // Start's config, then each Reload's
-	startErr  error
-	reloadErr error
-	status    status.Status
-	events    chan status.Event
-	closed    bool
-	stats     status.Stats // what Stats reports, when the config Start or Reload last got asks for it
-	answered  []string
-	testLinks map[string]string        // tunnel ID → the address its test requested
-	testErrs  map[string]error         // tunnel ID → the error its request fails with
-	tests     map[string]time.Duration // tunnel ID → how long its request takes; absent: no answer
-	fetched   map[string][]byte        // address → the body Fetch returns
-	via       map[string][]byte        // id + " " + address → the body FetchVia returns
-	hang      chan struct{}            // a test with no answer waits on this instead of its context (a deaf dial)
-	poolFail  func(string)             // what OnPoolFail was given
-	carriedN  int64                    // what Carried reports
+	mu          sync.Mutex
+	cfgs        []config.Config // Start's config, then each Reload's
+	startErr    error
+	reloadErr   error
+	status      status.Status
+	events      chan status.Event
+	closed      bool
+	stats       status.Stats // what Stats reports, when the config Start or Reload last got asks for it
+	answered    []string
+	testLinks   map[string]string        // tunnel ID → the address its test requested
+	testErrs    map[string]error         // tunnel ID → the error its request fails with
+	tests       map[string]time.Duration // tunnel ID → how long its request takes; absent: no answer
+	fetched     map[string][]byte        // address → the body Fetch returns
+	via         map[string][]byte        // id + " " + address → the body FetchVia returns
+	timeoutOnce map[string]bool          // tunnel ID → its first test gets no answer (it waits for its deadline); later ones answer from tests
+	testCount   map[string]int
+	hang        chan struct{} // a test with no answer waits on this instead of its context (a deaf dial)
+	poolFail    func(string)  // what OnPoolFail was given
+	carriedN    int64         // what Carried reports
 }
 
 // FetchVia answers from via, keyed by the tunnel's id, a space and the address.
@@ -87,6 +89,15 @@ func (e *fakeEngine) Test(ctx context.Context, id, link string) (time.Duration, 
 		e.testLinks = map[string]string{}
 	}
 	e.testLinks[id] = link
+	if e.testCount == nil {
+		e.testCount = map[string]int{}
+	}
+	e.testCount[id]++
+	if e.timeoutOnce[id] && e.testCount[id] == 1 {
+		e.mu.Unlock()
+		<-ctx.Done()
+		return 0, ctx.Err()
+	}
 	err, hasErr := e.testErrs[id]
 	d, hasD := e.tests[id]
 	e.mu.Unlock() // not held while waiting: another test must be able to answer

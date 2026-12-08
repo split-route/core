@@ -59,29 +59,16 @@ func TestPooledAnchorMovesWhenItFallsFarBehind(t *testing.T) {
 	}
 }
 
-func TestOneMissNeverChangesTheSetEvenFromAManualTest(t *testing.T) {
-	c, f, clock := newAutoFixture(api.AutoRoundRobin)
+func TestAMissTakesAMemberOutAtOnceEvenFromAManualTest(t *testing.T) {
+	c, _, _ := newAutoFixture(api.AutoRoundRobin)
 	c.tick()
 	if len(c.status().Active) != 3 {
 		t.Fatalf("active %v", c.status().Active)
 	}
-	// The person tests b by hand and it times out once.
+	// The person tests b by hand and it fails: the host already tried it twice, so it is out.
 	c.observe([]string{"b"}, map[string]api.TestResult{"b": {Error: "Timeout"}}, api.TestOptions{Method: api.TestConnect})
-	if !sameSet(c.status().Active, "a", "b", "c") || c.status().Results["b"] == 0 {
-		t.Fatalf("one failed manual test changed the set: %+v", c.status())
-	}
-	// Tested again by the controller soon (b answers): the miss is forgotten.
-	*clock = clock.Add(autoRecheck)
-	c.tick()
-	if c.misses["b"] != 0 || !sameSet(c.status().Active, "a", "b", "c") {
-		t.Fatalf("misses %v active %v", c.misses, c.status().Active)
-	}
-	// Two misses in a row, whoever asked, take it out.
-	f.set("b", 0)
-	c.observe([]string{"b"}, map[string]api.TestResult{"b": {Error: "Timeout"}}, api.TestOptions{Method: api.TestConnect})
-	c.observe([]string{"b"}, map[string]api.TestResult{"b": {Error: "Timeout"}}, api.TestOptions{Method: api.TestConnect})
-	if sameSet(c.status().Active, "a", "b", "c") || slices.Contains(c.status().Active, "b") {
-		t.Fatalf("two misses left it in: %v", c.status().Active)
+	if slices.Contains(c.status().Active, "b") || c.status().Results["b"] != 0 {
+		t.Fatalf("a failed manual test left it in: %+v", c.status())
 	}
 }
 
@@ -236,32 +223,22 @@ func TestANetworkChangeStartsAFullPassOnceItHasSettled(t *testing.T) {
 	}
 }
 
-func TestWhenNothingAnswersTheNextAddressIsTriedAndKeptOnceItWorks(t *testing.T) {
+func TestWhenNothingAnswersTheTestAddressIsNeverChanged(t *testing.T) {
 	c, f, clock := newAutoFixture(api.AutoFastest)
 	spec := c.spec.URL
 	f.ms = map[string]int{} // nothing answers
-	c.tick()
-	if c.urlAlt != 0 { // one pass is not enough to blame the address
-		t.Fatalf("alt %d after one pass", c.urlAlt)
-	}
-	*clock = clock.Add(autoRecheck)
-	c.tick()
-	if c.urlAlt != 1 || f.lastURL != spec {
-		t.Fatalf("alt %d last %q", c.urlAlt, f.lastURL)
+	for range 4 {
+		c.tick()
+		if f.lastURL != "" && f.lastURL != spec {
+			t.Fatalf("a test used %q, not the spec's %q", f.lastURL, spec)
+		}
+		*clock = clock.Add(autoRecheck)
 	}
 	f.ms = map[string]int{"a": 100, "b": 90, "c": 80}
-	*clock = clock.Add(autoRecheck)
+	*clock = clock.Add(2 * c.opts.interval) // after two passes with no answer the next one waits for its schedule
 	c.tick()
-	if f.lastURL != autoFallbackURLs[0] || len(c.status().Active) != 3 {
+	if f.lastURL != spec || len(c.status().Active) != 3 {
 		t.Fatalf("last %q active %v", f.lastURL, c.status().Active)
-	}
-	// A manual test with either address is taken; one with another is not.
-	if c.urlLocked() != autoFallbackURLs[0] {
-		t.Fatal("the address that worked was not kept")
-	}
-	c.configure(&api.AutoSpec{Strategy: api.AutoFastest, Members: []string{"a", "b"}}, "a") // the spec changed
-	if c.urlAlt != 0 {
-		t.Fatalf("alt %d after a new spec", c.urlAlt)
 	}
 }
 

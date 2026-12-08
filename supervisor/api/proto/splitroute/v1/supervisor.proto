@@ -437,7 +437,14 @@ message WatchEvent {
     StatusResponse status = 1;
     SpeedSample speed = 2;
     Heartbeat heartbeat = 3;
+    AutoTest auto_test = 4; // API rev 35: one member's result of auto select's own test, as it is ready
   }
+}
+
+message AutoTest {
+  string id = 1;
+  TestResult result = 2; // ms, or error (Timeout, Failed, Not loaded, The VPN is off) with detail
+  int64 at_ms = 3;
 }
 
 message Heartbeat {}

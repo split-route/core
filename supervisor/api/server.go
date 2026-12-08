@@ -245,6 +245,9 @@ func (s *supervisorServer) Watch(_ *pb.WatchRequest, st grpc.ServerStreamingServ
 				out = &pb.WatchEvent{Event: &pb.WatchEvent_Status{Status: statusToPB(*e.Status)}}
 			case e.Speed != nil:
 				out = &pb.WatchEvent{Event: &pb.WatchEvent_Speed{Speed: &pb.SpeedSample{TMs: e.Speed.T, Down: e.Speed.Down, Up: e.Speed.Up}}}
+			case e.AutoTest != nil:
+				out = &pb.WatchEvent{Event: &pb.WatchEvent_AutoTest{AutoTest: &pb.AutoTest{Id: e.AutoTest.ID, AtMs: e.AutoTest.AtMS,
+					Result: &pb.TestResult{Ms: int32(e.AutoTest.Result.MS), Error: e.AutoTest.Result.Error, Detail: e.AutoTest.Result.Detail}}}}
 			default:
 				continue
 			}

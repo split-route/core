@@ -165,7 +165,7 @@ func TestAutoFullPassMovesToTheFasterServerAndRepeatedSnapshotsDoNotUndoIt(t *te
 	}
 }
 
-func TestAutoFirstMissHoldsAndSecondMovesAtOnce(t *testing.T) {
+func TestAutoAMissMovesTheRouteAtOnce(t *testing.T) {
 	c, f, clock := newAutoFixture(api.AutoFastest)
 	f.set("a", 100) // a is fine, b is 90: inside the tolerance, so the route stays on a
 	c.tick()
@@ -174,12 +174,7 @@ func TestAutoFirstMissHoldsAndSecondMovesAtOnce(t *testing.T) {
 	}
 	f.set("a", 0)
 	*clock = clock.Add(autoHealthEvery)
-	c.tick() // first miss: held
-	if len(f.moved) != 0 {
-		t.Fatalf("the first miss moved the route: %v", f.moved)
-	}
-	*clock = clock.Add(autoRecheck)
-	c.tick() // second miss: moves to the best of the active set
+	c.tick() // a miss (the host already tried twice): moves to the best of the active set
 	if len(f.moved) != 1 || f.moved[0] != "b" || c.status().SwitchReason != "failed" {
 		t.Fatalf("moved %v, status %+v", f.moved, c.status())
 	}
@@ -356,14 +351,9 @@ func TestAutoPooledStrategyPushesTheActiveSetAndKeepsItsAnchor(t *testing.T) {
 	if c.status().Current != "a" || len(f.moved) != 0 {
 		t.Fatalf("anchor moved for a faster rival: %v / %+v", f.moved, c.status())
 	}
-	// A member that is not the anchor stops answering: it leaves the pool at the second miss, the anchor stays.
+	// A member that is not the anchor stops answering: it leaves the pool, the anchor stays.
 	f.set("b", 0)
 	*clock = clock.Add(autoDefaultInterval + time.Minute)
-	c.tick()
-	if len(f.pool.Members) != 3 || len(c.status().Active) != 3 {
-		t.Fatalf("one bad pass changed the set: %v", f.pool.Members) // held, and the pass runs again soon
-	}
-	*clock = clock.Add(autoRecheck)
 	c.tick()
 	for _, m := range f.pool.Members {
 		if m == "b" {
@@ -373,11 +363,9 @@ func TestAutoPooledStrategyPushesTheActiveSetAndKeepsItsAnchor(t *testing.T) {
 	if c.status().Current != "a" {
 		t.Fatalf("the anchor moved: %+v", c.status())
 	}
-	// The anchor fails: it leaves at once after two misses, and the best of the rest takes its place.
+	// The anchor fails: it leaves at once, and the best of the rest takes its place.
 	f.set("a", 0)
 	*clock = clock.Add(autoHealthEvery)
-	c.tick()
-	*clock = clock.Add(autoRecheck)
 	c.tick()
 	if st := c.status(); st.Current != "c" || st.SwitchReason != "failed" {
 		t.Fatalf("status %+v", st)
@@ -443,25 +431,4 @@ func TestApplyAutoPooledSendsThePoolToTheEngine(t *testing.T) {
 		t.Fatalf("pool stayed: %+v", c.Pool)
 	}
 	_ = e
-}
-
-func TestAutoShortFullPassTestsTheFailuresOnceMoreAndKeepsWhatAnswers(t *testing.T) {
-	c, f, clock := newAutoFixture(api.AutoRoundRobin)
-	f.set("b", 0) // a timeout in a busy moment: b answers again at the retest
-	var seen int
-	f.onTest = func() {
-		seen++
-		if seen == 2 {
-			f.set("b", 90)
-		}
-	}
-	c.tick()
-	if got := len(c.status().Active); got != 2 {
-		t.Fatalf("after the first pass: %v", c.status().Active)
-	}
-	*clock = clock.Add(autoRecheck)
-	c.tick()
-	if got := len(c.status().Active); got != 3 {
-		t.Fatalf("the retest did not bring b back: %v", c.status().Active)
-	}
 }

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"maps"
 	"net"
@@ -15,6 +16,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/split-route/core"
@@ -102,9 +104,13 @@ type host struct {
 	workDir     string
 	settle      time.Duration
 	testTimeout time.Duration
-	inbound     config.Inbound // zero: the tun; a test runs the proxy (a tun needs root)
-	proxy       config.Inbound // the snapshot's local proxy: Mode "proxy" when it asked for one, else zero
-	sysDNS      SystemDNS      // nil: the system's resolvers are left alone
+	// testStop ends the tests that run now when the VPN is turned off (a new one is made for the next run): a test holds a dial through the
+	// engine, and an engine that is closing must not wait for it.
+	testStop   context.Context
+	testCancel context.CancelFunc
+	inbound    config.Inbound // zero: the tun; a test runs the proxy (a tun needs root)
+	proxy      config.Inbound // the snapshot's local proxy: Mode "proxy" when it asked for one, else zero
+	sysDNS     SystemDNS      // nil: the system's resolvers are left alone
 
 	mu        sync.Mutex
 	vpnOn     bool
@@ -150,7 +156,9 @@ const (
 )
 
 func newHost(workDir string, f engineFactory, sys SystemDNS) *host {
-	return &host{newEngine: f, sysDNS: sys, workDir: workDir, settle: hostSettle, testTimeout: hostTestTimeout, waiting: map[string]string{}, views: map[string]*view{}}
+	h := &host{newEngine: f, sysDNS: sys, workDir: workDir, settle: hostSettle, testTimeout: hostTestTimeout, waiting: map[string]string{}, views: map[string]*view{}}
+	h.testStop, h.testCancel = context.WithCancel(context.Background())
+	return h
 }
 
 // tunnelID is the core ID for a stored tunnel.
@@ -183,6 +191,8 @@ func (h *host) setVPN(on bool) {
 		h.vpnSince = time.Now()
 	}
 	if !on {
+		h.testCancel()
+		h.testStop, h.testCancel = context.WithCancel(context.Background())
 		for _, w := range h.wanted {
 			w.options = nil
 		}
@@ -946,13 +956,35 @@ func (h *host) close() {
 }
 
 const (
-	testURL = "http://cp.cloudflare.com/generate_204"
+	testURL = "http://captive.apple.com/hotspot-detect.html"
 	// An OpenVPN endpoint resolves a hostname with the engine's own DNS, which goes through the selected tunnel: a test
 	// by name would depend on which tunnel is selected. An address needs no lookup.
 	testURLOpenVPN  = "http://1.1.1.1/generate_204"
 	hostTestTimeout = 5 * time.Second
 	testParallelism = 8
+	// testRetryGap is the time from the start of a failed test to the start of its second try (a timeout has used more already).
+	testRetryGap = 3 * time.Second
 )
+
+// retryable is whether a failed test is worth one more try (see testCtx).
+func retryable(err error) bool {
+	m := strings.ToLower(err.Error())
+	for _, no := range []string{"refused by the server", "not loaded", "isn't running", "is not loaded"} {
+		if strings.Contains(m, no) {
+			return false
+		}
+	}
+	return true
+}
+
+// isReset is whether err is a connection reset or an early end of the stream: a failure worth one more try.
+func isReset(err error) bool {
+	if errors.Is(err, syscall.ECONNRESET) || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+		return true
+	}
+	m := strings.ToLower(err.Error())
+	return strings.Contains(m, "connection reset") || strings.Contains(m, "unexpected eof") || strings.HasSuffix(m, ": eof")
+}
 
 // test measures the tunnels the engine has loaded, a few at a time, OpenVPN included
 // (its endpoint dials like an outbound). A tunnel that isn't loaded says so: an OpenVPN
@@ -967,6 +999,11 @@ func (h *host) test(ids []string, o api.TestOptions) map[string]api.TestResult {
 func (h *host) testCtx(parent context.Context, ids []string, o api.TestOptions, each func(string, api.TestResult)) map[string]api.TestResult {
 	timeout := o.Timeout(h.testTimeout)
 	h.mu.Lock()
+	// The VPN turning off ends the run: what has not answered is dropped, as when the caller cancels.
+	var cancelRun context.CancelFunc
+	parent, cancelRun = context.WithCancel(parent)
+	defer cancelRun()
+	defer context.AfterFunc(h.testStop, cancelRun)()
 	// A change that is still settling (servers just added) is given to the engine now: a tunnel that is wanted but not loaded yet
 	// would fail the test as not loaded.
 	if h.timer != nil && h.timer.Stop() {
@@ -1004,32 +1041,56 @@ func (h *host) testCtx(parent context.Context, ids []string, o api.TestOptions, 
 			continue
 		}
 		wg.Add(1)
-		select {
-		case sem <- struct{}{}:
-		case <-parent.Done():
-			wg.Done()
-			continue
-		}
 		go func() {
-			defer func() { <-sem; wg.Done() }()
+			defer wg.Done()
+			select {
+			case sem <- struct{}{}:
+				defer func() { <-sem }()
+			case <-parent.Done():
+				return
+			}
 			ctx, cancel := context.WithTimeout(parent, timeout)
 			defer cancel()
 			// An engine whose dial ignores its deadline (a native library may) must not hold the run for good: after three times the
 			// timeout, and two seconds, the test counts as failed and the run goes on (the stray call ends when the engine lets go).
 			type answer struct {
-				d   time.Duration
-				err error
+				d    time.Duration
+				err  error
+				used context.Context // the context of the try that gave the answer: a failure is called a timeout by its own deadline
+				done func()          // ends that context, once the answer is read
 			}
 			got := make(chan answer, 1)
 			go func() {
+				began := time.Now()
+				used, done := ctx, func() {}
 				d, err := eng.Test(ctx, id, link)
-				got <- answer{d, err}
+				// One more try for any failure: a reset on the way (a CDN edge refusing a burst, a middlebox), a slow or lost first
+				// handshake, a refused upgrade that the next one is not. Each try has its deadline, and the second starts a full timeout
+				// after the first did (a timeout has waited that long already), so a short bad moment can pass. What can't
+				// change on a second try is not repeated: a refused sign-in (retrying bad credentials locks accounts), a tunnel that is
+				// not loaded, an engine that is not running.
+				if err != nil && parent.Err() == nil && retryable(err) {
+					if wait := testRetryGap - time.Since(began); wait > 0 {
+						select {
+						case <-time.After(wait):
+						case <-parent.Done():
+						}
+					}
+					if parent.Err() == nil {
+						ctx2, cancel2 := context.WithTimeout(parent, timeout)
+						used, done = ctx2, cancel2
+						d, err = eng.Test(ctx2, id, link)
+					}
+				}
+				got <- answer{d, err, used, done}
 			}()
 			var d time.Duration
 			var err error
+			used := ctx
 			select {
 			case r := <-got:
-				d, err = r.d, r.err
+				d, err, used = r.d, r.err, r.used
+				defer r.done()
 			case <-time.After(3*timeout + 2*time.Second):
 				err = context.DeadlineExceeded
 			case <-parent.Done():
@@ -1040,7 +1101,7 @@ func (h *host) testCtx(parent context.Context, ids []string, o api.TestOptions, 
 			}
 			r := api.TestResult{MS: int(d.Milliseconds())}
 			if err != nil {
-				r = testFailure(ctx, err)
+				r = testFailure(used, err)
 			}
 			mu.Lock()
 			out[id] = r

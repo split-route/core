@@ -142,6 +142,11 @@ func New(c Config) (*Supervisor, error) {
 		boot:    newBootstrapPicker(),
 		traffic: newTrafficLog(),
 	}
+	s.auto.emit = func(id string, r api.TestResult, at time.Time) {
+		if s.hub.count() > 0 {
+			s.hub.publish(api.Event{AutoTest: &api.AutoTestEvent{ID: id, Result: r, AtMS: at.UnixMilli()}})
+		}
+	}
 	s.traffic.load(filepath.Join(c.WorkDir, "traffic-log.json"))
 	loadCDN(c.WorkDir)
 	s.workDir = c.WorkDir
