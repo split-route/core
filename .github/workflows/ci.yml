@@ -24,8 +24,7 @@ jobs:
       - run: go vet ./...
       - run: go vet -tags $TAGS ./...
       - run: go test -race ./...
-      # sing-box v1.14.4 races in LocalRuleSet.Match against a reload of the rule-set file (fixed upstream on main, in the 1.15
-      # alphas). That test is the in-place reload this project depends on, so it runs without -race; everything else keeps it.
+      # The in-place rule-set reload test runs without -race (see "Known upstream races" in CLAUDE.md); everything else keeps it.
       - run: go test -race -tags $TAGS -skip '^TestInstanceReloadsRuleSetsInPlace$' ./...
       - run: go test -tags $TAGS -run '^TestInstanceReloadsRuleSetsInPlace$' .
 
@@ -48,3 +47,23 @@ jobs:
           GOOS: ${{ matrix.goos }}
           GOARCH: ${{ matrix.goarch }}
           CGO_ENABLED: "0"
+
+  # The Android library, built the way the app's release builds it, so a change that breaks gomobile (a dependency gobind needs
+  # dropped from go.mod, a Go or NDK change) fails here and not in an app release. The fork's version comes from go.mod.
+  android-bind:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - run: |
+          v=$(go list -m -f '{{.Version}}' github.com/sagernet/gomobile)
+          go install github.com/sagernet/gomobile/cmd/gomobile@$v github.com/sagernet/gomobile/cmd/gobind@$v
+          export ANDROID_NDK_HOME="${ANDROID_NDK_HOME:-$(ls -d "$ANDROID_HOME"/ndk/* | tail -1)}"
+          gomobile bind -o "$RUNNER_TEMP/core.aar" -target android/arm64 -androidapi 24 \
+            -javapkg=app.splitroute -libname=splitroutecore -tags $TAGS ./platform/mobile

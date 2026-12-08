@@ -1,3 +1,5 @@
+//go:build with_openvpn
+
 package core
 
 import (
