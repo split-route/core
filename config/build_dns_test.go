@@ -69,7 +69,6 @@ func TestDNSAndTunSettingsAreValidated(t *testing.T) {
 		"a relative path":     {DNS: DNS{Type: "https", Remote: "1.1.1.1", Path: "q"}},
 		"a zone":              {DNS: DNS{Remote: "fe80::1%en0"}},
 		"a port":              {DNS: DNS{Remote: "1.1.1.1:53"}},
-		"a bootstrap zone":    {DNS: DNS{Bootstrap: "fe80::1%en0"}},
 		"unknown stack":       {Inbound: Inbound{Stack: "lwip"}},
 		"mtu too small":       {Inbound: Inbound{MTU: 576}},
 		"mtu too large":       {Inbound: Inbound{MTU: 70000}},
@@ -85,7 +84,6 @@ func TestDNSAndTunSettingsAreValidated(t *testing.T) {
 		"a corporate resolver": {DNS: DNS{Remote: "10.0.0.53", Type: "tls"}},
 		"a name":               {DNS: DNS{Remote: "dns.example.com", Type: "tls"}},
 		"a name, port, path":   {DNS: DNS{Remote: "doh.example.co.uk", Type: "https", Port: 8443, Path: "/dns-query/x_y"}},
-		"bootstrap":            {DNS: DNS{Bootstrap: "9.9.9.9"}}, "system bootstrap": {DNS: DNS{Bootstrap: BootstrapSystem}},
 	} {
 		if err := ok(c); err != nil {
 			t.Errorf("%s: %v", name, err)
@@ -161,14 +159,6 @@ func TestValidFakeIPRange(t *testing.T) {
 		if ValidFakeIPRange(bad) == nil {
 			t.Errorf("%s (%q) accepted", name, bad)
 		}
-	}
-}
-
-// With the system bootstrap there is no bootstrap server, so a resolver's name is looked up by the system's.
-func TestResolverNameIsLookedUpByTheBootstrapResolver(t *testing.T) {
-	got := builtDNSServers(t, Config{DNS: DNS{Bootstrap: BootstrapSystem}})
-	if got[dnsSelectorTag]["resolver"] != "local" {
-		t.Errorf("system bootstrap: %v", got[dnsSelectorTag])
 	}
 }
 

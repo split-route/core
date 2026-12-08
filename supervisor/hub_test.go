@@ -149,7 +149,7 @@ func TestATestThatIgnoresItsDeadlineCountsAsFailedAndTheRunGoesOn(t *testing.T) 
 	if res["t1"].MS != 5 || res["t2"].Error != "Timeout" {
 		t.Fatalf("results %+v", res)
 	}
-	if d := time.Since(start); d > 7*time.Second {
+	if d := time.Since(start); d > 10*time.Second { // the 1 s minimum timeout: 3 s, up to 3 s more, 1 s, and 2 s
 		t.Fatalf("the run took %v", d)
 	}
 }
@@ -206,8 +206,8 @@ func TestATestWithNoAnswerIsTriedOnceMore(t *testing.T) {
 	if n1 != 2 || n2 != 2 {
 		t.Errorf("tries: t1 %d, t2 %d, want 2 each", n1, n2)
 	}
-	if d := time.Since(start); d > 5*time.Second {
-		t.Errorf("the run took %v: with a 1 s deadline and a 3 s gap a dead server takes about 4 s", d)
+	if d := time.Since(start); d > testRetryGap+testRetryJitter+1500*time.Millisecond {
+		t.Errorf("the run took %v: with a 1 s deadline and a 3 to 6 s gap a dead server takes at most about 7 s", d)
 	}
 }
 

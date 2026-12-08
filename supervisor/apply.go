@@ -76,21 +76,6 @@ func desiredTunnels(ts []api.TunnelSpec, selected string, ls []api.ListSpec, fin
 	return want
 }
 
-// bootstrapFor is the resolver the engine gets: what the app chose, or, when it chose none ("automatic"), the first public
-// resolver that answers from this network. The choice is made as the connection comes up and kept until it goes down.
-func (a *Supervisor) bootstrapFor(s api.Snapshot) string {
-	if s.Bootstrap != "" {
-		a.boot.reset()
-		return s.Bootstrap
-	}
-	if !s.VPN {
-		a.boot.reset() // the next connection asks again: it may be another network
-		return ""
-	}
-	up, current := a.host.engineUp()
-	return a.boot.choose(up, current)
-}
-
 // activeLists are the lists the engine applies: none while routing is off, when only the default route is left.
 func activeLists(s api.Snapshot) []api.ListSpec {
 	if !s.ListsOn {
@@ -133,7 +118,6 @@ func (a *Supervisor) Apply(s api.Snapshot) error {
 		}
 		a.host.retry(id)
 	}
-	a.host.setBootstrap(a.bootstrapFor(s))
 	// With auto select the service owns the pick: Selected is only where it starts, so a repeated snapshot never undoes a move.
 	s.Selected = autoSelected(a.auto, s)
 	ids := make([]string, 0, len(s.Tunnels))

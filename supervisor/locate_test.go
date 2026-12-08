@@ -23,7 +23,7 @@ func TestServerCountries(t *testing.T) {
 	var calls atomic.Int32
 	answers := map[string]string{"fi.example": "65.109.211.117", "edge.example": "104.16.1.1", "poisoned.example": "10.10.34.34"}
 	old := resolve
-	resolve = func(ctx context.Context, _ Network, host string, bound int, bootstrap string) (netip.Addr, error) {
+	resolve = func(ctx context.Context, _ Network, host string, bound int) (netip.Addr, error) {
 		calls.Add(1)
 		if ip, err := netip.ParseAddr(host); err == nil {
 			return ip, nil
@@ -61,7 +61,7 @@ func TestServerCountriesUseTheTransportHostBehindACDN(t *testing.T) {
 	}
 	answers := map[string]string{"edge.example": "104.16.1.1", "fi.example": "65.109.211.117", "real.example": "2a01:4f8:1c1c:c5ac::1", "decoy.example": "8.8.8.8", "cdn2.example": "104.16.2.2"}
 	old := resolve
-	resolve = func(_ context.Context, _ Network, host string, _ int, _ string) (netip.Addr, error) {
+	resolve = func(_ context.Context, _ Network, host string, _ int) (netip.Addr, error) {
 		if s, ok := answers[host]; ok {
 			return netip.MustParseAddr(s), nil
 		}

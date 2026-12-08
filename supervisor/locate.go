@@ -15,14 +15,14 @@ const locateTimeout = 4 * time.Second // per name; 64 ids at 8 a time stay well 
 var resolve = resolveServer
 
 // ServerCountries looks up the country of each tunnel's server: its name is resolved the way the tests do it (the
-// bootstrap resolver over DoH from the physical interface while the engine runs, so a name is never asked of the tun), and
+// public resolvers over DoH from the physical interface while the engine runs, so a name is never asked of the tun), and
 // the address is matched against the embedded database. Servers that share a name are resolved once. An id whose name
 // can't be resolved is left out, so the app keeps what it knew.
 func (a *Supervisor) ServerCountries(ids []string) map[string]string {
 	a.mu.Lock()
 	eps := a.endpoints
 	a.mu.Unlock()
-	up, bootstrap := a.host.engineUp()
+	up := a.host.engineUp()
 	bound := 0
 	if up {
 		var err error
@@ -50,7 +50,7 @@ func (a *Supervisor) ServerCountries(ids []string) map[string]string {
 				defer func() { <-sem; wg.Done() }()
 				ctx, cancel := context.WithTimeout(context.Background(), locateTimeout)
 				defer cancel()
-				if ip, err := resolve(ctx, a.net, host, bound, bootstrap); err == nil {
+				if ip, err := resolve(ctx, a.net, host, bound); err == nil {
 					mu.Lock()
 					got[host] = ip
 					mu.Unlock()

@@ -428,22 +428,25 @@ func TestBuildResolvesProxyServersOverDoH(t *testing.T) {
 		t.Errorf("domain_resolver: proxy %v, openvpn %v", got["t-node"], got["t-office"])
 	}
 	boot, _ := servers["dns-bootstrap"].(map[string]any)
-	if boot["type"] != "https" || boot["server"] != "1.1.1.1" || boot["path"] != "/dns-query" || boot["detour"] != nil {
-		t.Errorf("bootstrap server = %v: DoH to a public address, direct", boot)
+	members, _ := boot["servers"].([]any)
+	if boot["type"] != ChainDNSType || len(members) != len(bootstrapMembers) || boot["detour"] != nil {
+		t.Fatalf("bootstrap server = %v: a chain of every member, direct", boot)
 	}
-
-	c.DNS.Bootstrap = "9.9.9.9"
-	if _, servers := resolvers(c); servers["dns-bootstrap"].(map[string]any)["server"] != "9.9.9.9" {
-		t.Errorf("custom bootstrap = %v", servers["dns-bootstrap"])
+	// Plain UDP to a public address first, as Hiddify asks; every member direct; the encrypted ones fragment their handshake.
+	for i, tag := range members {
+		m, _ := servers[tag.(string)].(map[string]any)
+		if m == nil || m["detour"] != nil || m["type"] != bootstrapMembers[i]["type"] {
+			t.Errorf("member %d = %v", i, m)
+			continue
+		}
+		if tls, _ := m["tls"].(map[string]any); m["type"] == "https" || m["type"] == "tls" {
+			if tls["fragment"] != true || tls["server_name"] == nil {
+				t.Errorf("member %d: encrypted without a fragmented, named handshake: %v", i, m)
+			}
+		}
 	}
-	c.DNS.Bootstrap = BootstrapSystem
-	got, servers = resolvers(c)
-	if got["t-node"] != "local" || servers["dns-bootstrap"] != nil {
-		t.Errorf("system bootstrap: proxy resolves with %v, bootstrap server %v", got["t-node"], servers["dns-bootstrap"])
-	}
-	c.DNS.Bootstrap = "dns.example.com"
-	if _, err := Build(c); err == nil {
-		t.Error("a bootstrap that is not an IP address or \"system\" was accepted")
+	if first := servers[members[0].(string)].(map[string]any); first["type"] != "udp" || first["server"] != "1.1.1.1" {
+		t.Errorf("first member = %v, want udp 1.1.1.1", first)
 	}
 }
 

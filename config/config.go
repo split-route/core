@@ -35,9 +35,6 @@ var TLSFingerprints = []string{"chrome", "firefox", "safari", "edge", "ios", "an
 // ValidTLSFingerprint reports whether f is empty (each tunnel's own) or one of TLSFingerprints.
 func ValidTLSFingerprint(f string) bool { return f == "" || slices.Contains(TLSFingerprints, f) }
 
-// BootstrapSystem is DNS.Bootstrap for the system resolver.
-const BootstrapSystem = "system"
-
 // Config is everything the engine needs to run. Apps build it from their own
 // storage; the engine never writes to it.
 type Config struct {
@@ -136,14 +133,6 @@ type List struct {
 type DNS struct {
 	// Remote is the resolver reached through a tunnel. Default 1.1.1.1.
 	Remote string `json:"remote,omitempty"`
-	// Bootstrap is how the servers of proxy tunnels (VLESS, Trojan, ...) are
-	// found by name. Some networks answer for a filtered name with a private
-	// address (the ISP's block page), which makes the tunnel time out, so the
-	// default is DNS over HTTPS to a public resolver, outside every tunnel.
-	// It is the IP address of a DoH server (path /dns-query); empty means 1.1.1.1;
-	// "system" uses the system resolver, for a network that blocks DoH. OpenVPN
-	// tunnels always use the system resolver.
-	Bootstrap string `json:"bootstrap,omitempty"`
 	// Type is how Remote is asked: "" or "udp" (the default), "tcp", "tls", "https" (path /dns-query) or "quic". The
 	// encrypted types check the resolver's certificate for its IP address, so it must have one (1.1.1.1, 8.8.8.8 and
 	// 9.9.9.9 do). Remote and Type are swapped in the running engine: changing them restarts nothing.
@@ -369,11 +358,6 @@ func (c Config) Validate() error {
 	}
 	if err := ValidFakeIPRange(c.DNS.FakeIPRange); err != nil {
 		return err
-	}
-	if c.DNS.Bootstrap != "" && c.DNS.Bootstrap != BootstrapSystem {
-		if !ValidResolverIP(c.DNS.Bootstrap) {
-			return fmt.Errorf("dns bootstrap %q must be an IP address without a zone, or %q", c.DNS.Bootstrap, BootstrapSystem)
-		}
 	}
 	if !ValidTLSFingerprint(c.TLSFingerprint) {
 		return fmt.Errorf("tls fingerprint %q is not one of %s", c.TLSFingerprint, strings.Join(TLSFingerprints, ", "))

@@ -71,7 +71,7 @@ func (a *Supervisor) probeCtx(parent context.Context, ids []string, o api.TestOp
 	a.mu.Lock()
 	eps := a.endpoints
 	a.mu.Unlock()
-	up, bootstrap := a.host.engineUp()
+	up := a.host.engineUp()
 	bound := 0
 	var boundErr error
 	if up {
@@ -115,7 +115,7 @@ func (a *Supervisor) probeCtx(parent context.Context, ids []string, o api.TestOp
 			defer func() { <-sem; wg.Done() }()
 			ctx, cancel := context.WithTimeout(parent, timeout)
 			defer cancel()
-			r := probeOne(ctx, a.net, o.Method, ep, bound, bootstrap)
+			r := probeOne(ctx, a.net, o.Method, ep, bound)
 			if parent.Err() != nil {
 				return
 			}
@@ -131,8 +131,8 @@ func (a *Supervisor) probeCtx(parent context.Context, ids []string, o api.TestOp
 	return out
 }
 
-func probeOne(ctx context.Context, n Network, method string, ep config.Endpoint, bound int, bootstrap string) api.TestResult {
-	ip, err := resolveServer(ctx, n, ep.Host, bound, bootstrap)
+func probeOne(ctx context.Context, n Network, method string, ep config.Endpoint, bound int) api.TestResult {
+	ip, err := resolveServer(ctx, n, ep.Host, bound)
 	var d time.Duration
 	if err == nil {
 		if method == api.TestICMP {
@@ -148,9 +148,9 @@ func probeOne(ctx context.Context, n Network, method string, ep config.Endpoint,
 }
 
 // resolveServer is the server's address. A name is looked up by the system resolver while the engine is off; while it
-// runs (bound set) the system's lookup goes into the tun, so the name is asked of the bootstrap resolver over DoH, from
-// the physical interface, like the engine's own lookup. IPv4 first: a ping is IPv4 only, and most servers have one.
-func resolveServer(ctx context.Context, n Network, host string, bound int, bootstrap string) (netip.Addr, error) {
+// runs (bound set) the system's lookup goes into the tun, so the name is asked of public resolvers over DoH, from the
+// physical interface, outside the engine. IPv4 first: a ping is IPv4 only, and most servers have one.
+func resolveServer(ctx context.Context, n Network, host string, bound int) (netip.Addr, error) {
 	if ip, err := netip.ParseAddr(host); err == nil {
 		return ip.Unmap(), nil
 	}
@@ -159,9 +159,11 @@ func resolveServer(ctx context.Context, n Network, host string, bound int, boots
 	if bound == 0 {
 		ips, err = net.DefaultResolver.LookupNetIP(ctx, "ip", host)
 	} else {
-		ips, err = lookupVia(bootstrap,
-			func() ([]netip.Addr, error) { return dohLookup(ctx, n, host, bound, bootstrap) },
-			func() ([]netip.Addr, error) { return boundSystemLookup(ctx, n, host, bound) })
+		steps := make([]func() ([]netip.Addr, error), 0, len(dohResolvers)+1)
+		for _, r := range dohResolvers {
+			steps = append(steps, func() ([]netip.Addr, error) { return dohLookup(ctx, n, host, bound, r) })
+		}
+		ips, err = lookupVia(append(steps, func() ([]netip.Addr, error) { return boundSystemLookup(ctx, n, host, bound) })...)
 	}
 	if err != nil {
 		return netip.Addr{}, fmt.Errorf("the server's name can't be looked up: %w", err)
@@ -177,21 +179,28 @@ func resolveServer(ctx context.Context, n Network, host string, bound int, boots
 	return netip.Addr{}, errors.New("the server's name has no address")
 }
 
-// lookupVia is the order a name is looked up in while the engine runs: the system resolver when that is the bootstrap (a
-// network that blocks every public resolver), else the bootstrap resolver over DoH, and the system resolver when that fails.
-// Both ask from the physical interface.
-func lookupVia(bootstrap string, doh, system func() ([]netip.Addr, error)) ([]netip.Addr, error) {
-	if bootstrap == bootstrapSystem {
-		return system()
+// dohResolvers are asked in turn while the engine runs, then the system resolver (a network that blocks every public one).
+var dohResolvers = []string{"1.1.1.1", "8.8.8.8", "9.9.9.9"}
+
+// probeTimeout bounds each step of a lookup made outside the engine.
+const probeTimeout = 1500 * time.Millisecond
+
+// lookupVia asks each step in turn and returns the first that finds an address; without one, the first error.
+func lookupVia(steps ...func() ([]netip.Addr, error)) ([]netip.Addr, error) {
+	var first error
+	for _, step := range steps {
+		ips, err := step()
+		if err == nil && len(ips) > 0 {
+			return ips, nil
+		}
+		if first == nil {
+			first = err
+		}
 	}
-	ips, err := doh()
-	if err == nil && len(ips) > 0 {
-		return ips, nil
+	if first == nil {
+		first = errors.New("no address")
 	}
-	if ips2, err2 := system(); err2 == nil && len(ips2) > 0 {
-		return ips2, nil
-	}
-	return ips, err
+	return nil, first
 }
 
 // boundSystemLookup asks the resolvers the system lists (/etc/resolv.conf) with its sockets bound to the physical
@@ -204,13 +213,10 @@ func boundSystemLookup(ctx context.Context, n Network, host string, bound int) (
 	return r.LookupNetIP(ctx, "ip4", host)
 }
 
-// dohLookup asks the bootstrap resolver (a DoH server's address; "" or "system" use the first candidate) for A records. It
+// dohLookup asks the DoH server at the address resolver for A records. It
 // speaks RFC 8484's wire format, the one every candidate serves at /dns-query: the JSON form is Cloudflare's own (Google's is
 // at another path and Quad9's at another port), so a lookup that used it failed whenever the automatic choice was not 1.1.1.1.
 func dohLookup(ctx context.Context, n Network, host string, bound int, resolver string) ([]netip.Addr, error) {
-	if resolver == "" || resolver == bootstrapSystem {
-		resolver = bootstrapCandidates[0]
-	}
 	if _, err := netip.ParseAddr(resolver); err != nil {
 		return nil, errors.New("the resolver isn't an address")
 	}

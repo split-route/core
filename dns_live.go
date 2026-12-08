@@ -226,12 +226,13 @@ func (l *liveDNS) ExchangeAsync(ctx context.Context, m *mDNS.Msg, cb func(*mDNS.
 	in.t.ExchangeAsync(ctx, m, cb)
 }
 
-// newContext is include.Context plus the live resolver, with settings from d. Everything that parses a Build result with sing-box
+// newContext is include.Context plus the live resolver and the bootstrap chain, with settings from d. Everything that parses a Build result with sing-box
 // needs this one: the built config names a transport type only this engine has.
 func newContext(d config.DNS) (context.Context, *dnsSettings) {
 	set := &dnsSettings{typ: d.Type, server: d.Remote, port: d.Port, path: d.Path}
 	reg := include.DNSTransportRegistry()
 	boxDNS.RegisterTransport[liveDNSOptions](reg, "splitroute-live", set.construct)
+	boxDNS.RegisterTransport[chainOptions](reg, config.ChainDNSType, newChainDNS)
 	obs := include.OutboundRegistry()
 	registerPool(obs)
 	ctx := box.Context(context.Background(), include.InboundRegistry(), obs, include.EndpointRegistry(), reg,

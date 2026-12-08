@@ -4,7 +4,6 @@ import (
 	"encoding/base64"
 	"errors"
 	"net/netip"
-	"strings"
 	"testing"
 
 	"golang.org/x/net/dns/dnsmessage"
@@ -54,12 +53,12 @@ func TestDoHQueryAndAnswer(t *testing.T) {
 	}
 }
 
-func TestProbeAsksInTheWireFormat(t *testing.T) {
-	u, err := dohProbeURL("8.8.8.8")
-	if err != nil || !strings.HasPrefix(u, "https://8.8.8.8/dns-query?dns=") {
-		t.Fatalf("url = %q, %v", u, err)
+func TestLookupAsksInTheWireFormat(t *testing.T) {
+	q, err := dohQuery("example.com")
+	if err != nil {
+		t.Fatal(err)
 	}
-	raw, err := base64.RawURLEncoding.DecodeString(strings.TrimPrefix(u, "https://8.8.8.8/dns-query?dns="))
+	raw, err := base64.RawURLEncoding.DecodeString(q)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -75,19 +74,19 @@ func TestLookupOrderWhileTheEngineRuns(t *testing.T) {
 	called := func(n *int, f func() ([]netip.Addr, error)) func() ([]netip.Addr, error) {
 		return func() ([]netip.Addr, error) { *n++; return f() }
 	}
-	var doh, sys int
-	if ips, err := lookupVia("system", called(&doh, ok), called(&sys, ok)); err != nil || len(ips) != 1 || doh != 0 || sys != 1 {
-		t.Errorf("system bootstrap: %v %v doh=%d sys=%d", ips, err, doh, sys)
+	var a, b, sys int
+	if _, err := lookupVia(called(&a, ok), called(&b, ok), called(&sys, fail)); err != nil || a != 1 || b != 0 || sys != 0 {
+		t.Errorf("first answers: a=%d b=%d sys=%d %v", a, b, sys, err)
 	}
-	doh, sys = 0, 0
-	if _, err := lookupVia("1.1.1.1", called(&doh, ok), called(&sys, fail)); err != nil || doh != 1 || sys != 0 {
-		t.Errorf("DoH answers: doh=%d sys=%d %v", doh, sys, err)
+	a, b, sys = 0, 0, 0
+	if ips, err := lookupVia(called(&a, fail), called(&b, fail), called(&sys, ok)); err != nil || len(ips) != 1 || a != 1 || b != 1 || sys != 1 {
+		t.Errorf("public resolvers blocked, system answers: %v %v a=%d b=%d sys=%d", ips, err, a, b, sys)
 	}
-	doh, sys = 0, 0
-	if ips, err := lookupVia("1.1.1.1", called(&doh, fail), called(&sys, ok)); err != nil || len(ips) != 1 || doh != 1 || sys != 1 {
-		t.Errorf("DoH blocked, system answers: %v %v doh=%d sys=%d", ips, err, doh, sys)
+	a, b = 0, 0
+	if _, err := lookupVia(called(&a, fail), called(&b, ok)); err != nil || a != 1 || b != 1 {
+		t.Errorf("second answers: a=%d b=%d %v", a, b, err)
 	}
-	if _, err := lookupVia("1.1.1.1", fail, fail); err == nil {
-		t.Error("both failing must be an error")
+	if _, err := lookupVia(fail, fail); err == nil {
+		t.Error("all failing must be an error")
 	}
 }

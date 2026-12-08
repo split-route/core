@@ -124,7 +124,6 @@ type Snapshot struct {
 	TlsFingerprint    string                 `protobuf:"bytes,9,opt,name=tls_fingerprint,json=tlsFingerprint,proto3" json:"tls_fingerprint,omitempty"`
 	Retry             []string               `protobuf:"bytes,10,rep,name=retry,proto3" json:"retry,omitempty"`
 	LoadAll           bool                   `protobuf:"varint,11,opt,name=load_all,json=loadAll,proto3" json:"load_all,omitempty"`
-	Bootstrap         string                 `protobuf:"bytes,12,opt,name=bootstrap,proto3" json:"bootstrap,omitempty"`
 	Dns               *DnsSpec               `protobuf:"bytes,13,opt,name=dns,proto3" json:"dns,omitempty"`
 	Tun               *TunSpec               `protobuf:"bytes,14,opt,name=tun,proto3" json:"tun,omitempty"`
 	KillSwitch        bool                   `protobuf:"varint,15,opt,name=kill_switch,json=killSwitch,proto3" json:"kill_switch,omitempty"`
@@ -245,13 +244,6 @@ func (x *Snapshot) GetLoadAll() bool {
 		return x.LoadAll
 	}
 	return false
-}
-
-func (x *Snapshot) GetBootstrap() string {
-	if x != nil {
-		return x.Bootstrap
-	}
-	return ""
 }
 
 func (x *Snapshot) GetDns() *DnsSpec {
@@ -4612,7 +4604,7 @@ const file_splitroute_v1_supervisor_proto_rawDesc = "" +
 	"\x1esplitroute/v1/supervisor.proto\x12\rsplitroute.v1\x1a\x1fgoogle/protobuf/timestamp.proto\"C\n" +
 	"\fApplyRequest\x123\n" +
 	"\bsnapshot\x18\x01 \x01(\v2\x17.splitroute.v1.SnapshotR\bsnapshot\"\x0f\n" +
-	"\rApplyResponse\"\xd5\x06\n" +
+	"\rApplyResponse\"\xc8\x06\n" +
 	"\bSnapshot\x12\x10\n" +
 	"\x03vpn\x18\x01 \x01(\bR\x03vpn\x12\x19\n" +
 	"\blists_on\x18\x02 \x01(\bR\alistsOn\x12\x1a\n" +
@@ -4628,8 +4620,7 @@ const file_splitroute_v1_supervisor_proto_rawDesc = "" +
 	"\x0ftls_fingerprint\x18\t \x01(\tR\x0etlsFingerprint\x12\x14\n" +
 	"\x05retry\x18\n" +
 	" \x03(\tR\x05retry\x12\x19\n" +
-	"\bload_all\x18\v \x01(\bR\aloadAll\x12\x1c\n" +
-	"\tbootstrap\x18\f \x01(\tR\tbootstrap\x12(\n" +
+	"\bload_all\x18\v \x01(\bR\aloadAll\x12(\n" +
 	"\x03dns\x18\r \x01(\v2\x16.splitroute.v1.DnsSpecR\x03dns\x12(\n" +
 	"\x03tun\x18\x0e \x01(\v2\x16.splitroute.v1.TunSpecR\x03tun\x12\x1f\n" +
 	"\vkill_switch\x18\x0f \x01(\bR\n" +
@@ -4641,7 +4632,7 @@ const file_splitroute_v1_supervisor_proto_rawDesc = "" +
 	"\x13tls_record_fragment\x18\x15 \x01(\bR\x11tlsRecordFragment\x124\n" +
 	"\alatency\x18\x17 \x01(\v2\x1a.splitroute.v1.LatencySpecR\alatency\x12+\n" +
 	"\x04auto\x18\x16 \x01(\v2\x17.splitroute.v1.AutoSpecR\x04auto\x12.\n" +
-	"\x05proxy\x18\x13 \x01(\v2\x18.splitroute.v1.ProxySpecR\x05proxy\";\n" +
+	"\x05proxy\x18\x13 \x01(\v2\x18.splitroute.v1.ProxySpecR\x05proxyJ\x04\b\f\x10\rR\tbootstrap\";\n" +
 	"\tFinalSpec\x12\x16\n" +
 	"\x06action\x18\x01 \x01(\tR\x06action\x12\x16\n" +
 	"\x06tunnel\x18\x02 \x01(\tR\x06tunnel\"\x9a\x01\n" +

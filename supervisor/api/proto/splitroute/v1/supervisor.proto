@@ -65,7 +65,7 @@ message Snapshot {
   string tls_fingerprint = 9;
   repeated string retry = 10;
   bool load_all = 11;
-  string bootstrap = 12;
+  reserved 12; reserved "bootstrap"; // API rev 36: the service finds proxy servers' names itself
   DnsSpec dns = 13;
   TunSpec tun = 14;
   bool kill_switch = 15;

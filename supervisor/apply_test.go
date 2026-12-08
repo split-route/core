@@ -71,7 +71,6 @@ func testApp(t *testing.T) (*Supervisor, *fakes) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	a.boot.probe = func(_ context.Context, ip string) bool { return ip == "8.8.8.8" } // never the network; Google answers
 	a.host.settle = time.Hour
 	t.Cleanup(a.host.close)
 	return a, f
@@ -491,32 +490,6 @@ func applied2(t *testing.T, a *Supervisor, f *fakes) *fakeEngine {
 	t.Helper()
 	a.host.applyNow()
 	return f.latest()
-}
-
-func TestApplyBootstrapReachesTheEngineAndIsValidated(t *testing.T) {
-	a, f := testApp(t)
-	s := api.Snapshot{VPN: true, Selected: "t1", Tunnels: []api.TunnelSpec{proxy("t1", "Alpha")}}
-	if err := a.Apply(s); err != nil {
-		t.Fatal(err)
-	}
-	if got := applied(t, a, f).DNS.Bootstrap; got != "8.8.8.8" {
-		t.Fatalf("default bootstrap = %q", got)
-	}
-	for _, b := range []string{"1.1.1.1", "system"} {
-		s.Bootstrap = b
-		if err := a.Apply(s); err != nil {
-			t.Fatal(err)
-		}
-		if got := applied(t, a, f).DNS.Bootstrap; got != b {
-			t.Fatalf("bootstrap = %q, want %q", got, b)
-		}
-	}
-	for _, bad := range []string{"dns.example.com", "1.1.1.1/32", "https://1.1.1.1"} {
-		s.Bootstrap = bad
-		if err := a.Apply(s); err == nil {
-			t.Fatalf("bootstrap %q was accepted", bad)
-		}
-	}
 }
 
 func TestApplyFinalRouteReachesTheEngineAndIsValidated(t *testing.T) {
@@ -939,7 +912,6 @@ func TestApplyDNSAndTunReachTheEngineAndAreValidated(t *testing.T) {
 		"unknown stack":      func(s *api.Snapshot) { s.Tun = &api.TunSpec{Stack: "lwip"} },
 		"mtu too small":      func(s *api.Snapshot) { s.Tun = &api.TunSpec{MTU: 1279} },
 		"mtu too large":      func(s *api.Snapshot) { s.Tun = &api.TunSpec{MTU: 65536} },
-		"bootstrap zone":     func(s *api.Snapshot) { s.Bootstrap = "fe80::1%en0" },
 	} {
 		bad := api.Snapshot{VPN: true, Selected: "t1", Tunnels: []api.TunnelSpec{proxy("t1", "Alpha")}}
 		mod(&bad)

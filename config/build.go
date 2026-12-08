@@ -3,6 +3,7 @@ package config
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -54,8 +55,37 @@ const (
 	TunDNSAddr = "172.19.0.2"
 )
 
-// bootstrapTag is the DNS server that finds proxy tunnels' servers by name.
+// bootstrapTag is the DNS server that finds proxy tunnels' servers by name: a chain (ChainDNSType) of bootstrapMembers.
 const bootstrapTag = "dns-bootstrap"
+
+// ChainDNSType is the sing-box type of a DNS server that asks its members in turn and takes the first usable answer, registered by
+// the engine.
+const ChainDNSType = "splitroute-chain"
+
+// bootstrapMembers are the public resolvers proxy servers' names are asked of, direct, in this order (Hiddify's direct DNS group):
+// plain UDP first, then TCP, then encrypted ones whose handshake is fragmented so a filter reading the server name misses it. A member
+// that fails or gives a block-page answer hands over to the next.
+var bootstrapMembers = []map[string]any{
+	{"type": "udp", "server": "1.1.1.1"},
+	{"type": "udp", "server": "8.8.8.8"},
+	{"type": "tcp", "server": "1.1.1.1"},
+	{"type": "https", "server": "1.1.1.1", "path": "/dns-query", "tls": map[string]any{"enabled": true, "server_name": "cloudflare-dns.com", "fragment": true}},
+	{"type": "https", "server": "8.8.8.8", "path": "/dns-query", "tls": map[string]any{"enabled": true, "server_name": "dns.google", "fragment": true}},
+	{"type": "tls", "server": "1.1.1.1", "tls": map[string]any{"enabled": true, "server_name": "cloudflare-dns.com", "fragment": true}},
+}
+
+// bootstrapServers are the bootstrap chain and its members, as DNS servers of the built config.
+func bootstrapServers() []map[string]any {
+	tags := make([]string, len(bootstrapMembers))
+	out := make([]map[string]any, 0, len(bootstrapMembers)+1)
+	for i, m := range bootstrapMembers {
+		tags[i] = fmt.Sprintf("%s-%d", bootstrapTag, i+1)
+		s := maps.Clone(m)
+		s["tag"] = tags[i]
+		out = append(out, s)
+	}
+	return append(out, map[string]any{"type": ChainDNSType, "tag": bootstrapTag, "servers": tags})
+}
 
 // fakeTag is the FakeIP DNS server (tun mode).
 const fakeTag = "dns-fake"
@@ -138,10 +168,6 @@ func Build(c Config) ([]byte, error) {
 	if err := c.Validate(); err != nil {
 		return nil, err
 	}
-	bootstrap := c.DNS.Bootstrap
-	if bootstrap == "" {
-		bootstrap = "1.1.1.1"
-	}
 	dir := ruleset.Dir(c.WorkDir)
 
 	// A tunnel with server DNS answers through its pushed resolvers while it has any, and through the settings' resolver (still
@@ -157,19 +183,12 @@ func Build(c Config) ([]byte, error) {
 	// the engine's own ("splitroute-live") that holds the real one, so a change of address or protocol is a swap inside the running
 	// engine and not part of this config.
 	// The resolver's own name, when it is one, is looked up like a proxy server's: by the bootstrap resolver, outside every tunnel.
-	nameResolver := "local"
-	if bootstrap != BootstrapSystem {
-		nameResolver = bootstrapTag
-	}
 	remoteServer := func(tag, detour string) map[string]any {
-		return map[string]any{"type": LiveDNSType, "tag": tag, "detour": detour, "resolver": nameResolver}
+		return map[string]any{"type": LiveDNSType, "tag": tag, "detour": detour, "resolver": bootstrapTag}
 	}
 	dnsServers := []map[string]any{{"type": "local", "tag": "local"}, remoteServer(dnsSelectorTag, SelectorTag)}
-	if bootstrap != BootstrapSystem {
-		// The server's own name is looked up here: over HTTPS to a public address, direct
-		// (not through a tunnel, which isn't up yet), so a filtered name isn't poisoned.
-		dnsServers = append(dnsServers, map[string]any{"type": "https", "tag": bootstrapTag, "server": bootstrap, "path": "/dns-query"})
-	}
+	// The servers' own names are looked up here: direct (not through a tunnel, which isn't up yet), public resolvers in turn.
+	dnsServers = append(dnsServers, bootstrapServers()...)
 	members := make([]string, 0, len(c.Tunnels))
 	for _, t := range c.Tunnels {
 		p := protocols[t.Protocol]
@@ -187,7 +206,7 @@ func Build(c Config) ([]byte, error) {
 		resolver := "local" // the server's own name must not need a tunnel
 		// An endpoint (OpenVPN, WireGuard) keeps the system resolver, except on Android: there it has no resolv.conf to read, and the
 		// engine's "local" resolver falls back to [::1]:53 and never finds the server.
-		if (!p.endpoint || runtime.GOOS == "android") && bootstrap != BootstrapSystem {
+		if !p.endpoint || runtime.GOOS == "android" {
 			resolver = bootstrapTag
 		}
 		// The detour is the engine's: Via was checked (CheckChains) and detour in options is refused at any depth. A server with a

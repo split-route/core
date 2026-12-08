@@ -8,6 +8,7 @@ import (
 	"io"
 	"log"
 	"maps"
+	"math/rand/v2"
 	"net"
 	"net/netip"
 	"os"
@@ -133,7 +134,6 @@ type host struct {
 	tunStack  string          // config.Inbound.Stack (tun mode)
 	tunMTU    int             // config.Inbound.MTU (tun mode)
 	final     api.FinalSpec   // where traffic no list matches goes; the tunnel is named, like a list's
-	bootstrap string          // config.DNS.Bootstrap: how proxy tunnels' servers are found by name
 	wanted    []*wantedTunnel // the tunnels the engine loads
 	waiting   map[string]string
 	views     map[string]*view
@@ -145,10 +145,6 @@ type host struct {
 	err       string
 	closed    bool
 }
-
-// defaultBootstrap is the DoH server used when none was chosen and none could be asked (the engine is up and nothing
-// was picked at start). Normally the picker chooses: see bootstrap.go.
-const defaultBootstrap = "1.1.1.1"
 
 const (
 	hostSettle = 250 * time.Millisecond
@@ -207,22 +203,11 @@ func (h *host) setVPN(on bool) {
 	h.scheduleLocked()
 }
 
-// engineUp is whether the engine is running, and bootstrapNow is the resolver it was last given.
-func (h *host) engineUp() (bool, string) {
+// engineUp is whether the engine is running.
+func (h *host) engineUp() bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	return h.eng != nil, h.bootstrap
-}
-
-// setBootstrap chooses how proxy tunnels' server names are resolved; a change restarts the engine.
-func (h *host) setBootstrap(b string) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	if h.bootstrap == b {
-		return
-	}
-	h.bootstrap = b
-	h.scheduleLocked()
+	return h.eng != nil
 }
 
 // setDNS chooses the resolver the tunnels use; a change is swapped in the running engine (a restart only when the engine is down).
@@ -743,16 +728,12 @@ func (h *host) stopLocked() {
 }
 
 func (h *host) buildLocked() config.Config {
-	bootstrap := h.bootstrap
-	if bootstrap == "" {
-		bootstrap = defaultBootstrap
-	}
 	inbound := h.inboundLocked()
 	if inbound.Mode == "" || inbound.Mode == "tun" { // the stack and the MTU are the tun's
 		inbound.Stack, inbound.MTU = h.tunStack, h.tunMTU
 	}
 	cfg := config.Config{WorkDir: h.workDir, Default: h.selected, BlockQUIC: h.blockQUIC, BlockSTUN: h.blockSTUN, BlockIPv6: h.blockIPv6, Stats: h.stats, TLSFingerprint: h.tlsPrint, TLSFragment: h.tlsFrag, TLSRecordFragment: h.tlsRecord, Inbound: inbound,
-		DNS: config.DNS{Bootstrap: bootstrap, Type: h.dnsType, Remote: h.dnsServer, Port: h.dnsPort, Path: h.dnsPath, FakeIP: h.fakeIP, FakeIPRange: h.fakeRange}, Log: config.Log{Level: "info"}}
+		DNS: config.DNS{Type: h.dnsType, Remote: h.dnsServer, Port: h.dnsPort, Path: h.dnsPath, FakeIP: h.fakeIP, FakeIPRange: h.fakeRange}, Log: config.Log{Level: "info"}}
 	byName := map[string]string{}
 	blocked := h.blockedLocked()
 	for _, w := range h.wanted {
@@ -959,14 +940,25 @@ const (
 	testURL = "http://captive.apple.com/hotspot-detect.html"
 	// An OpenVPN endpoint resolves a hostname with the engine's own DNS, which goes through the selected tunnel: a test
 	// by name would depend on which tunnel is selected. An address needs no lookup.
-	testURLOpenVPN  = "http://1.1.1.1/generate_204"
-	hostTestTimeout = 5 * time.Second
-	testParallelism = 8
-	// testRetryGap is the time from the start of a failed test to the start of its second try (a timeout has used more already).
-	testRetryGap = 3 * time.Second
+	testURLOpenVPN = "http://1.1.1.1/generate_204"
+	// hostTestTimeout is one try's limit when the caller gives none. Above sing-box's 5s connect timeout, so a name whose first address
+	// is blocked can still be reached on the next one.
+	hostTestTimeout = 10 * time.Second
+	testParallelism = 10
+	// testRetryGap is the least time from the start of a failed test to the start of its second try (a timeout has used more
+	// already), and testRetryJitter the most added to it at random: tests that failed together (a burst of handshakes to one CDN
+	// address reset at once) try again spread out, not as a second burst.
+	testRetryGap    = 3 * time.Second
+	testRetryJitter = 3 * time.Second
 )
 
 // retryable is whether a failed test is worth one more try (see testCtx).
+// retryWait is how long a test that failed after took waits before its second try: up to testRetryGap from its start, plus a
+// random part of testRetryJitter.
+func retryWait(took time.Duration) time.Duration {
+	return max(testRetryGap-took, 0) + rand.N(testRetryJitter)
+}
+
 func retryable(err error) bool {
 	m := strings.ToLower(err.Error())
 	for _, no := range []string{"refused by the server", "not loaded", "isn't running", "is not loaded"} {
@@ -1051,8 +1043,9 @@ func (h *host) testCtx(parent context.Context, ids []string, o api.TestOptions, 
 			}
 			ctx, cancel := context.WithTimeout(parent, timeout)
 			defer cancel()
-			// An engine whose dial ignores its deadline (a native library may) must not hold the run for good: after three times the
-			// timeout, and two seconds, the test counts as failed and the run goes on (the stray call ends when the engine lets go).
+			// An engine whose dial ignores its deadline (a native library may) must not hold the run for good: after the
+			// longest a first try and its wait can take, the second try's timeout and two seconds, the test counts as failed and the
+			// run goes on (the stray call ends when the engine lets go).
 			type answer struct {
 				d    time.Duration
 				err  error
@@ -1065,12 +1058,12 @@ func (h *host) testCtx(parent context.Context, ids []string, o api.TestOptions, 
 				used, done := ctx, func() {}
 				d, err := eng.Test(ctx, id, link)
 				// One more try for any failure: a reset on the way (a CDN edge refusing a burst, a middlebox), a slow or lost first
-				// handshake, a refused upgrade that the next one is not. Each try has its deadline, and the second starts a full timeout
-				// after the first did (a timeout has waited that long already), so a short bad moment can pass. What can't
+				// handshake, a refused upgrade that the next one is not. Each try has its deadline, and the second starts 3 to 6 seconds
+				// after the first did, or up to 3 after a timeout (retryWait), so a short bad moment can pass. What can't
 				// change on a second try is not repeated: a refused sign-in (retrying bad credentials locks accounts), a tunnel that is
 				// not loaded, an engine that is not running.
 				if err != nil && parent.Err() == nil && retryable(err) {
-					if wait := testRetryGap - time.Since(began); wait > 0 {
+					if wait := retryWait(time.Since(began)); wait > 0 {
 						select {
 						case <-time.After(wait):
 						case <-parent.Done():
@@ -1091,7 +1084,7 @@ func (h *host) testCtx(parent context.Context, ids []string, o api.TestOptions, 
 			case r := <-got:
 				d, err, used = r.d, r.err, r.used
 				defer r.done()
-			case <-time.After(3*timeout + 2*time.Second):
+			case <-time.After(max(timeout, testRetryGap) + testRetryJitter + timeout + 2*time.Second):
 				err = context.DeadlineExceeded
 			case <-parent.Done():
 				return

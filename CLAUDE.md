@@ -34,12 +34,14 @@ never rewritten from scratch (the tests carry the security rules).
   fixture copied from real output, and new parsers get a fuzz test.
 - American English in code, comments, commit messages and log strings.
 
-## Known upstream race
+## Known upstream races
 
-sing-box v1.14.4 `LocalRuleSet.Match` and `mergeableRule` read `s.rules` without the lock that `reloadRules` writes under, so a
-rewritten rule-set file races with matching. Fixed on sing-box main (atomic content), not in a stable release. CI runs
-`TestInstanceReloadsRuleSetsInPlace` without `-race` for this reason. Do not hide it elsewhere; drop the exception when we move to a
-release that has the fix.
+- sing-box v1.14.4 read rule-set rules without the lock `reloadRules` writes under. v1.14.8 fixed it (atomic content), but CI
+  still runs `TestInstanceReloadsRuleSetsInPlace` without `-race`: drop that exception once the test passes under `-race` on both
+  runners.
+- sing-box v1.14.8 `clashmode.Manager.SetMode` writes the mode without a lock while routing and DNS rules read it.
+  `TestSelectSwitchesWithoutRestarting`, `TestReloadSwitchesTheFinalRouteWithoutRestarting` and
+  `TestModeSwitchesTheFinalResolverLive` fail under `-race` for this reason only. They pass without it. Not fixed upstream yet.
 
 ## Verify
 

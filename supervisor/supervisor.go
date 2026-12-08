@@ -80,8 +80,7 @@ type Config struct {
 type Supervisor struct {
 	version string
 	host    *host
-	boot    *bootstrapPicker // which resolver finds proxy servers' names
-	ks      *killGuard       // the platform kill switch, with the restart barrier
+	ks      *killGuard // the platform kill switch, with the restart barrier
 	net     Network
 	cleanup func()
 	traffic *trafficLog // what the engine carried, by time (see trafficlog.go)
@@ -139,7 +138,6 @@ func New(c Config) (*Supervisor, error) {
 		auto:    newAutoCtl(loggedHost{h, tl}),
 		tests:   tl,
 		hub:     newHub(),
-		boot:    newBootstrapPicker(),
 		traffic: newTrafficLog(),
 	}
 	s.auto.emit = func(id string, r api.TestResult, at time.Time) {
