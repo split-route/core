@@ -2,6 +2,8 @@ package supervisor
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"math/rand/v2"
@@ -42,6 +44,7 @@ type exitsCtl struct {
 	res    map[string]api.ExitInfo
 	busy   map[string]bool
 	failed map[string]time.Time
+	sig    map[string]string // each server's settings when its exit was kept (exitSig); not saved, so a restart starts afresh
 	path   string
 	sem    chan struct{}
 	wg     sync.WaitGroup
@@ -72,20 +75,20 @@ func (c *exitsCtl) snapshot() map[string]api.ExitInfo {
 	return out
 }
 
-// keep forgets the servers that are not in ids.
-func (c *exitsCtl) keep(ids []string) {
-	have := make(map[string]bool, len(ids))
-	for _, id := range ids {
-		have[id] = true
-	}
+// keep forgets the servers that are not in sigs (server ID -> exitSig), and the exit of a server whose settings changed since the
+// last keep, so its next successful test looks again instead of waiting out exitsTTL. The first keep after a start only records.
+func (c *exitsCtl) keep(sigs map[string]string) {
 	c.mu.Lock()
 	changed := false
 	for id := range c.res {
-		if !have[id] {
+		sig, ok := sigs[id]
+		if !ok || (c.sig[id] != "" && c.sig[id] != sig) {
 			delete(c.res, id)
+			delete(c.failed, id)
 			changed = true
 		}
 	}
+	c.sig = sigs
 	c.mu.Unlock()
 	if changed {
 		c.save()
@@ -129,6 +132,16 @@ func (c *exitsCtl) enqueue(id string) {
 		c.mu.Unlock()
 		c.save()
 	}()
+}
+
+// exitSig is what decides where a server's traffic leaves: its protocol and settings, and the server it goes through.
+func exitSig(t api.TunnelSpec) string {
+	h := sha256.New()
+	for _, s := range []string{t.Protocol, t.Profile, string(t.Options), t.Via} {
+		h.Write([]byte(s))
+		h.Write([]byte{0})
+	}
+	return hex.EncodeToString(h.Sum(nil))
 }
 
 // load reads the file of an earlier run. A missing or damaged file is nothing.

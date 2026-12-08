@@ -121,11 +121,13 @@ func (a *Supervisor) Apply(s api.Snapshot) error {
 	// With auto select the service owns the pick: Selected is only where it starts, so a repeated snapshot never undoes a move.
 	s.Selected = autoSelected(a.auto, s)
 	ids := make([]string, 0, len(s.Tunnels))
+	sigs := make(map[string]string, len(s.Tunnels))
 	for _, t := range s.Tunnels {
 		ids = append(ids, t.ID)
+		sigs[t.ID] = exitSig(t)
 	}
 	a.tests.keep(ids)
-	a.exits.keep(ids)
+	a.exits.keep(sigs)
 	a.latency.configure(s.Latency)
 	a.host.setSelected(s.Selected)
 	a.host.setFinal(s.Final)

@@ -94,11 +94,31 @@ func TestExitsSurviveARestartAndForgetRemovedServers(t *testing.T) {
 	if len(again.snapshot()) != 2 {
 		t.Fatalf("after restart: %+v", again.snapshot())
 	}
-	again.keep([]string{"t2"})
+	again.keep(map[string]string{"t2": "a"})
 	third := newExitsCtl((&exitProbe{}).lookup)
 	third.load(path)
 	if s := third.snapshot(); len(s) != 1 || s["t2"].IP == "" {
 		t.Fatalf("after keep: %+v", s)
+	}
+}
+
+func TestExitsForgetAServerWhoseSettingsChanged(t *testing.T) {
+	c := newExitsCtl((&exitProbe{}).lookup)
+	c.enqueue("t1")
+	c.enqueue("t2")
+	c.wg.Wait()
+	c.keep(map[string]string{"t1": "a", "t2": "b"}) // the first keep only records
+	if len(c.snapshot()) != 2 {
+		t.Fatalf("first keep dropped: %+v", c.snapshot())
+	}
+	c.keep(map[string]string{"t1": "a", "t2": "changed"})
+	if s := c.snapshot(); len(s) != 1 || s["t1"].IP == "" {
+		t.Fatalf("after a change: %+v", s)
+	}
+	c.enqueue("t2") // its next test looks again at once, not after exitsTTL
+	c.wg.Wait()
+	if len(c.snapshot()) != 2 {
+		t.Fatalf("not looked up again: %+v", c.snapshot())
 	}
 }
 
