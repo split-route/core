@@ -255,10 +255,11 @@ func (e *Instance) applyDNS(d config.DNS) error { return e.applyDNSAt(d, 0) }
 
 // applyDNSAt is applyDNS at a port other than the one in d; only a test names one.
 func (e *Instance) applyDNSAt(d config.DNS, port uint16) error {
-	if port == 0 {
-		port = d.Port
+	tun := d.Tunnel()
+	if port != 0 {
+		tun[0].Port = port
 	}
-	changed, err := e.dns.apply(d.Type, d.Remote, port, d.Path)
+	changed, err := e.dns.apply(tun, d.DirectList())
 	if changed && e.dnsRouter != nil {
 		e.dnsRouter.ClearCache()
 	}

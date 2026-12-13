@@ -91,6 +91,17 @@ message DnsSpec {
   bool fake_ip = 4; // answer names that resolve through a tunnel with fake addresses (tun mode; off by default)
   uint32 port = 5; // the resolver's port; 0 is the protocol's own
   string path = 6; // the DoH path; empty is /dns-query
+  repeated DnsResolver fallback = 7; // more resolvers for the tunnels, asked after the one above when it fails or is slow, in this order
+  repeated DnsResolver direct = 8; // the resolvers for names that resolve on the physical network, in order; empty is the system's own
+}
+
+// One DNS resolver of a list. type is "" (UDP), tcp, tls, https or quic; in a direct list also "system" (the servers set on the
+// physical interface, then the system resolver), which has no server, port or path.
+message DnsResolver {
+  string type = 1;
+  string server = 2; // an IP address in its canonical text, or a lower-case name
+  uint32 port = 3; // 0 is the protocol's own
+  string path = 4; // the DoH path; empty is /dns-query
 }
 
 // Auto select: the service tests the members, keeps the best few as the active set, and moves the default route to the best one.

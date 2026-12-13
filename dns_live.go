@@ -5,6 +5,7 @@ import (
 	stdjson "encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
 	"sync/atomic"
 
@@ -21,51 +22,57 @@ import (
 	"github.com/split-route/core/internal/pool"
 )
 
-// The resolver the tunnels use (config.DNS.Remote and Type) is a transport of our own, so changing it is a swap inside the running
-// engine, never a restart: sing-box has no way to replace a DNS server once it is built. The transport holds the real one (udp, tcp,
-// tls, https or quic, with the tunnel as its detour) and builds a new one when the settings change.
+// The resolvers the tunnels use (config.DNS.Tunnel) and the ones for direct names (config.DNS.DirectList) are transports of our own,
+// so changing them is a swap inside the running engine, never a restart: sing-box has no way to replace a DNS server once it is
+// built. The transport holds the real ones (udp, tcp, tls, https or quic, with the tunnel as their detour for the tunnels', none
+// for the direct ones) and builds new ones when the settings change. With more than one, they are asked in turn (exchangeChainWith):
+// the next when one fails or is slow.
 
 // liveDNSOptions is the whole of what the built config says about a live resolver: which outbound carries it. The address and the
 // protocol are the engine's settings (dnsSettings), not part of the config.
 type liveDNSOptions struct {
 	Detour string `json:"detour,omitempty"`
+	// Direct makes it the direct resolvers' (physical network, no detour) and not the tunnels'.
+	Direct bool `json:"direct,omitempty"`
 	// Resolver is the DNS server that looks up the resolver's own name, when it is a name: the tunnels' one, outside every tunnel.
 	Resolver string `json:"resolver,omitempty"`
 }
 
-// dnsSettings is the resolver the tunnels use now, and every live transport that has to follow it.
+// dnsSettings is the resolvers in force now, and every live transport that has to follow them.
 type dnsSettings struct {
-	mu     sync.Mutex
-	typ    string // "" is udp
-	server string // "" is 1.1.1.1
-	port   uint16 // 0 is the protocol's own
-	path   string // https only; "" is /dns-query
-	live   []*liveDNS
+	mu         sync.Mutex
+	tun        []config.Resolver // the tunnels' (config.DNS.Tunnel)
+	direct     []config.Resolver // the physical network's (config.DNS.DirectList)
+	live       []*liveDNS        // the tunnels' transports
+	liveDirect []*liveDNS
 }
 
-func (s *dnsSettings) get() (typ, server string, port uint16, path string) {
+func (s *dnsSettings) get(direct bool) []config.Resolver {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	typ, server, path = s.typ, s.server, s.path
-	if typ == "" {
-		typ = "udp"
+	if direct {
+		return slices.Clone(s.direct)
 	}
-	if server == "" {
-		server = "1.1.1.1"
-	}
-	return typ, server, s.port, path
+	return slices.Clone(s.tun)
 }
 
-// apply makes the resolver typ at server and reports whether that changed anything. A transport that can't be built leaves the old one
-// in place and the error says why.
-func (s *dnsSettings) apply(typ, server string, port uint16, path string) (bool, error) {
+// apply makes the resolvers tun and direct (config.DNS.Tunnel and DirectList) and reports whether that changed anything. A transport
+// that can't be built leaves the old one in place and the error says why.
+func (s *dnsSettings) apply(tun, direct []config.Resolver) (bool, error) {
 	s.mu.Lock()
-	if s.typ == typ && s.server == server && s.port == port && s.path == path {
+	if slices.Equal(s.tun, tun) && slices.Equal(s.direct, direct) {
 		s.mu.Unlock()
 		return false, nil
 	}
-	s.typ, s.server, s.port, s.path = typ, server, port, path
-	live := append([]*liveDNS(nil), s.live...)
+	changedTun, changedDirect := !slices.Equal(s.tun, tun), !slices.Equal(s.direct, direct)
+	s.tun, s.direct = slices.Clone(tun), slices.Clone(direct)
+	var live []*liveDNS
+	if changedTun {
+		live = append(live, s.live...)
+	}
+	if changedDirect {
+		live = append(live, s.liveDirect...)
+	}
 	s.mu.Unlock()
 	var errs []error
 	for _, l := range live {
@@ -84,19 +91,49 @@ func (s *dnsSettings) construct(ctx context.Context, logger log.ContextLogger, t
 	}
 	l := &liveDNS{
 		TransportAdapter: boxDNS.NewTransportAdapterWithRemoteOptions("splitroute-live", tag, option.RemoteDNSServerOptions{RawLocalDNSServerOptions: option.RawLocalDNSServerOptions{DialerOptions: dial}}),
-		ctx:              ctx, logger: logger, registry: reg, set: s, detour: o.Detour, resolver: o.Resolver,
+		ctx:              ctx, logger: logger, registry: reg, set: s, detour: o.Detour, resolver: o.Resolver, direct: o.Direct,
 	}
 	// The real transport is built at Initialize, not here: sing-box calls this constructor with its registry locked, and building a
 	// transport asks that registry.
 	s.mu.Lock()
-	s.live = append(s.live, l)
+	if o.Direct {
+		s.liveDirect = append(s.liveDirect, l)
+	} else {
+		s.live = append(s.live, l)
+	}
 	s.mu.Unlock()
 	return l, nil
 }
 
 type liveInner struct {
-	t     adapter.DNSTransport
-	scope *adapter.Scope // what the real transport registered to be closed with
+	ts    []adapter.DNSTransport // the real transports, in the order they are asked
+	scope *adapter.Scope         // what the real transports registered to be closed with
+}
+
+func (in *liveInner) start(stage adapter.StartStage) error {
+	for _, t := range in.ts {
+		if err := t.Start(stage, in.scope); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (in *liveInner) reset() {
+	for _, t := range in.ts {
+		t.Reset()
+	}
+}
+
+func (in *liveInner) exchange(ctx context.Context, m *mDNS.Msg) (*mDNS.Msg, error) {
+	if len(in.ts) == 1 {
+		return in.ts[0].Exchange(ctx, m)
+	}
+	ex := make([]func(context.Context, *mDNS.Msg) (*mDNS.Msg, error), len(in.ts))
+	for i, t := range in.ts {
+		ex[i] = t.Exchange
+	}
+	return exchangeChainWith(ctx, m, ex, chainStagger, answered)
 }
 
 // liveDNS is a DNS transport that forwards to the current real one.
@@ -108,6 +145,7 @@ type liveDNS struct {
 	set      *dnsSettings
 	detour   string
 	resolver string
+	direct   bool // the physical network's resolvers, not the tunnels'
 
 	cur    atomic.Pointer[liveInner]
 	mu     sync.Mutex // serializes Start and reconfigure
@@ -115,18 +153,43 @@ type liveDNS struct {
 	closed bool
 }
 
-// build makes the real transport for the settings now in force. It is not started.
+// build makes the real transports for the settings now in force. They are not started.
 func (l *liveDNS) build() (*liveInner, error) {
-	typ, server, port, path := l.set.get()
+	in := &liveInner{scope: adapter.NewScope(l.ctx, l.logger)}
+	for _, r := range l.set.get(l.direct) {
+		t, err := l.buildOne(r)
+		if err != nil {
+			in.scope.Close()
+			return nil, err
+		}
+		in.ts = append(in.ts, t)
+	}
+	if len(in.ts) == 0 {
+		in.scope.Close()
+		return nil, errors.New("dns: no resolver")
+	}
+	return in, nil
+}
+
+func (l *liveDNS) buildOne(r config.Resolver) (adapter.DNSTransport, error) {
+	typ, server := r.Type, r.Server
+	if typ == config.ResolverSystem {
+		opts, _ := l.registry.CreateOptions(config.SystemDNSType)
+		return l.registry.CreateDNSTransport(l.ctx, l.logger, l.Tag(), config.SystemDNSType, opts)
+	}
 	opts, ok := l.registry.CreateOptions(typ)
 	if !ok {
 		return nil, fmt.Errorf("dns: no resolver type %q", typ)
 	}
-	body := map[string]any{"server": server, "detour": l.detour}
-	if port != 0 {
-		body["server_port"] = port
+	body := map[string]any{"server": server}
+	if l.detour != "" {
+		body["detour"] = l.detour
+	}
+	if r.Port != 0 {
+		body["server_port"] = r.Port
 	}
 	if typ == "https" {
+		path := r.Path
 		if path == "" {
 			path = "/dns-query"
 		}
@@ -139,11 +202,7 @@ func (l *liveDNS) build() (*liveInner, error) {
 	if err := json.UnmarshalContext(l.ctx, raw, opts); err != nil {
 		return nil, fmt.Errorf("dns: %w", err)
 	}
-	t, err := l.registry.CreateDNSTransport(l.ctx, l.logger, l.Tag(), typ, opts)
-	if err != nil {
-		return nil, err
-	}
-	return &liveInner{t: t, scope: adapter.NewScope(l.ctx, l.logger)}, nil
+	return l.registry.CreateDNSTransport(l.ctx, l.logger, l.Tag(), typ, opts)
 }
 
 // Start forwards each stage to the real transport and closes it with the engine.
@@ -169,7 +228,7 @@ func (l *liveDNS) Start(stage adapter.StartStage, scope *adapter.Scope) error {
 			return nil
 		})
 	}
-	if err := in.t.Start(stage, in.scope); err != nil {
+	if err := in.start(stage); err != nil {
 		return err
 	}
 	l.stage = int(stage)
@@ -189,7 +248,7 @@ func (l *liveDNS) reconfigure() error {
 		return err
 	}
 	for st := adapter.StartStateInitialize; int(st) <= l.stage; st++ {
-		if err := next.t.Start(st, next.scope); err != nil {
+		if err := next.start(st); err != nil {
 			next.scope.Close()
 			return err
 		}
@@ -203,7 +262,7 @@ func (l *liveDNS) reconfigure() error {
 
 func (l *liveDNS) Reset() {
 	if in := l.cur.Load(); in != nil {
-		in.t.Reset()
+		in.reset()
 	}
 }
 
@@ -214,7 +273,7 @@ func (l *liveDNS) Exchange(ctx context.Context, m *mDNS.Msg) (*mDNS.Msg, error) 
 	if in == nil {
 		return nil, errLiveDNSNotStarted
 	}
-	return in.t.Exchange(ctx, m)
+	return in.exchange(ctx, m)
 }
 
 func (l *liveDNS) ExchangeAsync(ctx context.Context, m *mDNS.Msg, cb func(*mDNS.Msg, error)) {
@@ -223,16 +282,21 @@ func (l *liveDNS) ExchangeAsync(ctx context.Context, m *mDNS.Msg, cb func(*mDNS.
 		cb(nil, errLiveDNSNotStarted)
 		return
 	}
-	in.t.ExchangeAsync(ctx, m, cb)
+	if len(in.ts) == 1 {
+		in.ts[0].ExchangeAsync(ctx, m, cb)
+		return
+	}
+	go func() { cb(in.exchange(ctx, m)) }()
 }
 
 // newContext is include.Context plus the live resolver and the bootstrap chain, with settings from d. Everything that parses a Build result with sing-box
 // needs this one: the built config names a transport type only this engine has.
 func newContext(d config.DNS) (context.Context, *dnsSettings) {
-	set := &dnsSettings{typ: d.Type, server: d.Remote, port: d.Port, path: d.Path}
+	set := &dnsSettings{tun: d.Tunnel(), direct: d.DirectList()}
 	reg := include.DNSTransportRegistry()
 	boxDNS.RegisterTransport[liveDNSOptions](reg, "splitroute-live", set.construct)
 	boxDNS.RegisterTransport[chainOptions](reg, config.ChainDNSType, newChainDNS)
+	boxDNS.RegisterTransport[systemOptions](reg, config.SystemDNSType, newSystemDNS)
 	obs := include.OutboundRegistry()
 	registerPool(obs)
 	ctx := box.Context(context.Background(), include.InboundRegistry(), obs, include.EndpointRegistry(), reg,

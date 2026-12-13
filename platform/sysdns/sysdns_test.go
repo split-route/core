@@ -63,3 +63,44 @@ func TestSetCommandsHaveNoStrayLines(t *testing.T) {
 		}
 	}
 }
+
+func TestParseScoped(t *testing.T) {
+	const out = `DNS configuration
+
+resolver #1
+  nameserver[0] : 172.19.0.2
+  flags    : Supplemental, Request A records
+
+resolver #2
+  nameserver[0] : 10.9.9.9
+  if_index : 12 (en0)
+  flags    : Request A records
+
+DNS configuration (for scoped queries)
+
+resolver #1
+  nameserver[0] : 10.104.8.8
+  nameserver[1] : 8.8.4.4
+  nameserver[2] : fe80::1%en0
+  if_index : 12 (en0)
+  flags    : Scoped, Request A records
+
+resolver #2
+  nameserver[0] : 217.218.127.127
+  if_index : 22 (en1)
+  flags    : Scoped, Request A records
+`
+	got := parseScoped(out, "en0")
+	if len(got) != 2 || got[0].String() != "10.104.8.8" || got[1].String() != "8.8.4.4" {
+		t.Errorf("en0: %v", got)
+	}
+	if got := parseScoped(out, "en1"); len(got) != 1 || got[0].String() != "217.218.127.127" {
+		t.Errorf("en1: %v", got)
+	}
+	if got := parseScoped(out, "en9"); got != nil {
+		t.Errorf("en9: %v", got)
+	}
+	if got := parseScoped("nothing here", "en0"); got != nil {
+		t.Errorf("no scoped section: %v", got)
+	}
+}

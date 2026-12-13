@@ -107,6 +107,11 @@ func (c *chainDNS) ExchangeAsync(ctx context.Context, m *mDNS.Msg, cb func(*mDNS
 // exchangeChain asks members in order: member i+1 starts when member i fails or after stagger, whichever comes first, and the first
 // usable answer wins (the rest are cancelled). Without one, the last error is returned.
 func exchangeChain(ctx context.Context, m *mDNS.Msg, members []func(context.Context, *mDNS.Msg) (*mDNS.Msg, error), stagger time.Duration) (*mDNS.Msg, error) {
+	return exchangeChainWith(ctx, m, members, stagger, usable)
+}
+
+// exchangeChainWith is exchangeChain with its own test of what a member's answer is worth: ok returns nil for one that wins.
+func exchangeChainWith(ctx context.Context, m *mDNS.Msg, members []func(context.Context, *mDNS.Msg) (*mDNS.Msg, error), stagger time.Duration, ok func(*mDNS.Msg) error) (*mDNS.Msg, error) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	type result struct {
@@ -118,7 +123,7 @@ func exchangeChain(ctx context.Context, m *mDNS.Msg, members []func(context.Cont
 		go func() {
 			r, err := members[i](ctx, m.Copy())
 			if err == nil {
-				err = usable(r)
+				err = ok(r)
 			}
 			results <- result{r, err}
 		}()
@@ -153,6 +158,18 @@ func exchangeChain(ctx context.Context, m *mDNS.Msg, members []func(context.Cont
 			return nil, lastErr
 		}
 	}
+}
+
+// answered rejects only an answer that says the server failed: a server failure or refusal, or nothing. It is the test for the
+// resolvers the person chose: a block-page or 0.0.0.0 answer (an ad-blocking resolver's) is the answer they asked for.
+func answered(r *mDNS.Msg) error {
+	if r == nil {
+		return errors.New("dns: empty response")
+	}
+	if r.Rcode != mDNS.RcodeSuccess && r.Rcode != mDNS.RcodeNameError {
+		return fmt.Errorf("dns: %s", mDNS.RcodeToString[r.Rcode])
+	}
+	return nil
 }
 
 // usable rejects an answer the next member may do better on: a server failure or refusal, or a block-page address.

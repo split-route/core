@@ -93,6 +93,13 @@ const fakeTag = "dns-fake"
 // dnsSelectorTag is the DNS server that resolves through the selector.
 const dnsSelectorTag = "dns-selected"
 
+// DirectTag is the DNS server that resolves on the physical network (direct lists, and the final route when it is direct): a live
+// resolver (LiveDNSType) of DNS.DirectList, with no tunnel behind it.
+const DirectTag = "dns-direct"
+
+// SystemDNSType is the sing-box type of the DNS server for config.ResolverSystem, registered by the engine.
+const SystemDNSType = "splitroute-system"
+
 // LiveDNSType is the DNS server type of the resolver the tunnels use; only the engine (package core) can build one.
 const LiveDNSType = "splitroute-live"
 
@@ -186,7 +193,8 @@ func Build(c Config) ([]byte, error) {
 	remoteServer := func(tag, detour string) map[string]any {
 		return map[string]any{"type": LiveDNSType, "tag": tag, "detour": detour, "resolver": bootstrapTag}
 	}
-	dnsServers := []map[string]any{{"type": "local", "tag": "local"}, remoteServer(dnsSelectorTag, SelectorTag)}
+	dnsServers := []map[string]any{{"type": "local", "tag": "local"}, remoteServer(dnsSelectorTag, SelectorTag),
+		{"type": LiveDNSType, "tag": DirectTag, "direct": true, "resolver": bootstrapTag}}
 	// The servers' own names are looked up here: direct (not through a tunnel, which isn't up yet), public resolvers in turn.
 	dnsServers = append(dnsServers, bootstrapServers()...)
 	members := make([]string, 0, len(c.Tunnels))
@@ -374,7 +382,7 @@ func Build(c Config) ([]byte, error) {
 				add(map[string]any{"action": "route", "outbound": "direct"})
 				// Names the user wants direct resolve on the physical network (right answers
 				// for local services); everything else resolves through the tunnel.
-				dnsTwin("local")
+				dnsTwin(DirectTag)
 			case rules.Tunnel:
 				target := SelectorTag
 				if l.Tunnel != "" {
@@ -400,7 +408,7 @@ func Build(c Config) ([]byte, error) {
 		map[string]any{"clash_mode": ModeDirect, "action": "route", "outbound": "direct"},
 		map[string]any{"clash_mode": ModeBlock, "action": "reject"},
 		map[string]any{"clash_mode": ModeNeutral, "action": "route", "outbound": SelectorTag})
-	dnsRules = append(dnsRules, map[string]any{"clash_mode": ModeDirect, "action": "route", "server": "local"}) // it resolves on the physical network too
+	dnsRules = append(dnsRules, map[string]any{"clash_mode": ModeDirect, "action": "route", "server": DirectTag}) // it resolves on the physical network too
 	for _, t := range c.Tunnels {
 		routeRules = append(routeRules, map[string]any{"clash_mode": finalMode(t.ID), "action": "route", "outbound": TunnelTag(t.ID)})
 		viaTunnel(map[string]any{"clash_mode": finalMode(t.ID)}, t.ID)

@@ -108,6 +108,39 @@ type FinalSpec struct {
 	Tunnel string       `json:"tunnel,omitempty"`
 }
 
+// DNSResolver is one resolver of a DNSSpec list, in the spelling of DNSSpec's own Type, Server, Port and Path.
+type DNSResolver struct {
+	Type   string `json:"type,omitempty"`
+	Server string `json:"server,omitempty"`
+	Port   int    `json:"port,omitempty"`
+	Path   string `json:"path,omitempty"`
+}
+
+// Config is r as the engine's resolver.
+func (r DNSResolver) Config() config.Resolver {
+	return config.Resolver{Type: r.Type, Server: r.Server, Port: uint16(r.Port), Path: r.Path}
+}
+
+// validate is what Snapshot.Validate asks of a listed resolver: what the primary one gets, and the system one only in a direct list.
+func (r DNSResolver) validate(allowSystem bool) error {
+	if r.Port < 0 || r.Port > 65535 {
+		return fmt.Errorf("dns port %d must be from 1 to 65535, or 0 for the protocol's own", r.Port)
+	}
+	if err := r.Config().Validate(allowSystem); err != nil {
+		return err
+	}
+	if r.Server != "" {
+		if a, err := netip.ParseAddr(r.Server); err == nil {
+			if a.String() != r.Server || !config.ValidResolverIP(r.Server) {
+				return fmt.Errorf("dns server %q must be an IP address in its canonical form (no zone, loopback, multicast or link-local address), or a name", r.Server)
+			}
+		} else if r.Server != strings.ToLower(r.Server) {
+			return fmt.Errorf("dns server %q must be an IP address in its canonical form, or a lower-case name", r.Server)
+		}
+	}
+	return nil
+}
+
 // DNSSpec is the resolver the tunnels use for what applications ask. Type is "tcp", "tls", "https" or "quic" ("" is UDP, the
 // default: "udp" is not a second spelling of it), Server an IP address in its canonical text ("" is 1.1.1.1). The encrypted
 // types check the resolver's certificate for its address.
@@ -123,6 +156,12 @@ type DNSSpec struct {
 	// name, which the bootstrap resolver looks up. API rev 28: an older service accepts only an address, on the protocol's own port.
 	Port int    `json:"port,omitempty"`
 	Path string `json:"path,omitempty"`
+	// Fallback are more resolvers for the tunnels, asked after the one above when it fails or is slow, in this order. Direct are the
+	// resolvers for names that resolve on the physical network, in order: empty is the system's own (Type "system": the servers set
+	// on the physical interface, then the system resolver). At most config.MaxResolvers in a list, none twice.
+	// API rev 37: an older service has one resolver for the tunnels and uses the system resolver for direct names.
+	Fallback []DNSResolver `json:"fallback,omitempty"`
+	Direct   []DNSResolver `json:"direct,omitempty"`
 }
 
 // TunSpec is how the tun carries packets: Stack "gvisor" or "mixed" ("" is the system stack, the default) and an MTU of 0
@@ -234,6 +273,21 @@ func (s Snapshot) Validate() error {
 		}
 		if !config.ValidResolverPath(d.Path) || (d.Path != "" && d.Type != "https") {
 			return fmt.Errorf("dns path %q must be empty, or an absolute path with no query, for an https resolver", d.Path)
+		}
+		for _, l := range []struct {
+			list        []DNSResolver
+			allowSystem bool
+		}{{d.Fallback, false}, {d.Direct, true}} {
+			rs := make([]config.Resolver, len(l.list))
+			for i, r := range l.list {
+				if err := r.validate(l.allowSystem); err != nil {
+					return err
+				}
+				rs[i] = r.Config()
+			}
+			if err := config.ValidateResolvers(rs, l.allowSystem); err != nil {
+				return err
+			}
 		}
 	}
 	if t := s.Tun; t != nil {
@@ -368,7 +422,7 @@ type ListCount struct {
 
 // APIRevision is bumped when the app needs something of the service that an older one would silently ignore (a new
 // snapshot field, say). The app compares it with the one it needs and says the service must be restarted.
-const APIRevision = 36 // 36: proxy servers' names are asked of public resolvers in turn (UDP, TCP, then DoH and DoT with a fragmented handshake), skipping block-page answers, and bootstrap is gone; 35: Watch also carries auto select's own test results (auto_test), each as it is ready; 34: Watch (status, speeds and a heartbeat pushed to the app) and TestStream (a test's results as they are ready; an older service leaves the app to poll and to wait for Test); 33: auto select's per-connection strategies (round_robin, sticky) and AutoStatus.pooled; 32: latency (the service measures the default tunnel every ten minutes and on a change; an older service leaves the app to measure); 31: auto (the service tests the members and moves the default route; an older service keeps the selected tunnel); 30: tls_fragment and tls_record_fragment (an older service ignores them and sends the handshake whole); 29: proxy (a local SOCKS and HTTP proxy in place of the tun; an older service ignores it and runs the tun); 28: dns.port and dns.path, and dns.server may be a name (an older service accepts only an address on the protocol's own port); 27: dns.fake_ip and dns.fake_ip_range (fake addresses for names that resolve through a tunnel, off by default; an older service has none); 26: an OpenVPN tunnel asks the DNS resolvers its server pushes unless tunnels[].no_server_dns (an older service always uses the dns setting); 25: a tunnel can go through another (tunnels[].via) and a server's options can hold a shadowtls object (an older service would connect directly or refuse the key: the app sends neither to one); 24: dns (type and server of the tunnels' resolver) and tun (stack and MTU) in the snapshot (an older service ignores them); 23: rules can match the sniffed protocol, client and IP version (rules.protocol, client, ip_version: an older service would drop them and match everything else); 22: OpenConnect tunnels (options plus a sign-in in the spec, sent beside them and kept in memory); 21: more protocols (hysteria, socks, http, ssh, snell, WireGuard, and WireGuard files in parse_links), tcp_multi_path allowed; 20: stats has the current connection's totals (session); 19: stats can return the per-second speeds (since_speed); 18: stats is the traffic log by 5-minute bucket (since_bucket), not running counters; 17: stats and connected_since; 16: server_country (the country of each server, offline); 15: route_test and exit_ip, block IPv6; 14: block STUN and a default TLS fingerprint; 13: test methods (tcp, icmp, connect with a URL and a timeout); 12: rules and rule-set lists (check_rules, check_ruleset); 11: keyword, regexp, port, app and process list entries; 10: automatic bootstrap resolver; 9: block QUIC; 8: .srs lists (parse_entries data); 7: key password for an encrypted OpenVPN key; 6: final route; 5: bootstrap resolver; 4: kill switch (3: OpenVPN tunnels are tested by address)
+const APIRevision = 37 // 37: dns.fallback and dns.direct (lists of resolvers asked in turn: more for the tunnels, and the ones for direct names, whose default is the system's own, asked from the physical interface so the kill switch lets them pass; an older service has one resolver for the tunnels and asks mDNSResponder for direct names); 36: proxy servers' names are asked of public resolvers in turn (UDP, TCP, then DoH and DoT with a fragmented handshake), skipping block-page answers, and bootstrap is gone; 35: Watch also carries auto select's own test results (auto_test), each as it is ready; 34: Watch (status, speeds and a heartbeat pushed to the app) and TestStream (a test's results as they are ready; an older service leaves the app to poll and to wait for Test); 33: auto select's per-connection strategies (round_robin, sticky) and AutoStatus.pooled; 32: latency (the service measures the default tunnel every ten minutes and on a change; an older service leaves the app to measure); 31: auto (the service tests the members and moves the default route; an older service keeps the selected tunnel); 30: tls_fragment and tls_record_fragment (an older service ignores them and sends the handshake whole); 29: proxy (a local SOCKS and HTTP proxy in place of the tun; an older service ignores it and runs the tun); 28: dns.port and dns.path, and dns.server may be a name (an older service accepts only an address on the protocol's own port); 27: dns.fake_ip and dns.fake_ip_range (fake addresses for names that resolve through a tunnel, off by default; an older service has none); 26: an OpenVPN tunnel asks the DNS resolvers its server pushes unless tunnels[].no_server_dns (an older service always uses the dns setting); 25: a tunnel can go through another (tunnels[].via) and a server's options can hold a shadowtls object (an older service would connect directly or refuse the key: the app sends neither to one); 24: dns (type and server of the tunnels' resolver) and tun (stack and MTU) in the snapshot (an older service ignores them); 23: rules can match the sniffed protocol, client and IP version (rules.protocol, client, ip_version: an older service would drop them and match everything else); 22: OpenConnect tunnels (options plus a sign-in in the spec, sent beside them and kept in memory); 21: more protocols (hysteria, socks, http, ssh, snell, WireGuard, and WireGuard files in parse_links), tcp_multi_path allowed; 20: stats has the current connection's totals (session); 19: stats can return the per-second speeds (since_speed); 18: stats is the traffic log by 5-minute bucket (since_bucket), not running counters; 17: stats and connected_since; 16: server_country (the country of each server, offline); 15: route_test and exit_ip, block IPv6; 14: block STUN and a default TLS fingerprint; 13: test methods (tcp, icmp, connect with a URL and a timeout); 12: rules and rule-set lists (check_rules, check_ruleset); 11: keyword, regexp, port, app and process list entries; 10: automatic bootstrap resolver; 9: block QUIC; 8: .srs lists (parse_entries data); 7: key password for an encrypted OpenVPN key; 6: final route; 5: bootstrap resolver; 4: kill switch (3: OpenVPN tunnels are tested by address)
 
 // Status is what the control socket returns for `status`.
 type Status struct {

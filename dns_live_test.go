@@ -61,7 +61,7 @@ func TestLiveDNSSwapsTheResolverWithoutRestarting(t *testing.T) {
 	}
 	built, _ = stdjson.Marshal(m)
 	ctx, set := newContext(config.DNS{Remote: "127.0.0.1"}) // a loopback resolver is refused in a config, and fine as a setting here
-	set.port = a
+	set.tun[0].Port = a
 	var opts option.Options
 	if err := json.UnmarshalContext(ctx, built, &opts); err != nil {
 		t.Fatal(err)
@@ -119,10 +119,10 @@ func TestLiveDNSBuildsEachProtocol(t *testing.T) {
 		if len(set.live) != 1 {
 			t.Fatalf("type %q: %d live transports", typ, len(set.live))
 		}
-		if got := set.live[0].cur.Load().t.Type(); got != want {
+		if got := set.live[0].cur.Load().ts[0].Type(); got != want {
 			t.Errorf("type %q built a %q transport", typ, got)
 		}
-		if _, err := set.apply("gopher", "9.9.9.9", 0, ""); err == nil {
+		if _, err := set.apply([]config.Resolver{{Type: "gopher", Server: "9.9.9.9"}}, set.get(true)); err == nil {
 			t.Error("an unknown protocol was accepted")
 		}
 		inst.Close()
@@ -153,11 +153,11 @@ func TestLiveDNSBuildsAResolverGivenByName(t *testing.T) {
 			inst.Close()
 			continue
 		}
-		if got := set.live[0].cur.Load().t.Type(); got != typ {
+		if got := set.live[0].cur.Load().ts[0].Type(); got != typ {
 			t.Errorf("type %q built a %q transport", typ, got)
 		}
-		if _, server, port, path := set.get(); server != "dns.example.com" || port != 8443 || path != d.Path {
-			t.Errorf("type %q settings: %q %d %q", typ, server, port, path)
+		if r := set.get(false)[0]; r.Server != "dns.example.com" || r.Port != 8443 || r.Path != d.Path {
+			t.Errorf("type %q settings: %q %d %q", typ, r.Server, r.Port, r.Path)
 		}
 		inst.Close()
 	}

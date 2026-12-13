@@ -131,3 +131,55 @@ func Off() error {
 	}
 	return nil
 }
+
+// Servers are the DNS servers set on the network interface named iface (the scoped resolver scutil lists for it), in the order the
+// system asks them: the physical interface's own, which the engine can ask itself while the system resolver is pointed at the tun.
+// Nil when there are none, or the system can't say (not macOS). It is core.SystemResolvers.
+func Servers(iface string) []netip.Addr {
+	if runtime.GOOS != "darwin" {
+		return nil
+	}
+	out, err := exec.Command(scutilPath, "--dns").Output()
+	if err != nil {
+		return nil
+	}
+	return parseScoped(string(out), iface)
+}
+
+// parseScoped reads the "for scoped queries" half of `scutil --dns`: resolvers with their nameservers and `if_index : 12 (en0)`.
+// Addresses with a zone (link-local IPv6) are left out: they can't be dialed without one.
+func parseScoped(out, iface string) []netip.Addr {
+	_, scoped, ok := strings.Cut(out, "for scoped queries")
+	if !ok {
+		return nil
+	}
+	var servers []netip.Addr
+	var block []netip.Addr
+	flush := func(name string) {
+		if name == iface {
+			servers = append(servers, block...)
+		}
+		block = nil
+	}
+	name := ""
+	for _, line := range strings.Split(scoped, "\n") {
+		line = strings.TrimSpace(line)
+		switch {
+		case strings.HasPrefix(line, "resolver #"):
+			flush(name)
+			name = ""
+		case strings.HasPrefix(line, "nameserver["):
+			if _, v, ok := strings.Cut(line, ":"); ok {
+				if a, err := netip.ParseAddr(strings.TrimSpace(v)); err == nil && a.Zone() == "" {
+					block = append(block, a)
+				}
+			}
+		case strings.HasPrefix(line, "if_index"):
+			if i, j := strings.Index(line, "("), strings.LastIndex(line, ")"); i >= 0 && j > i {
+				name = line[i+1 : j]
+			}
+		}
+	}
+	flush(name)
+	return servers
+}

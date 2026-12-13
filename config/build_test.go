@@ -104,7 +104,7 @@ func TestBuildNoServerDNS(t *testing.T) {
 		t.Fatal(err)
 	}
 	dns := parse(t, b)["dns"].(map[string]any)
-	if got, want := dnsRuleOrder(dns), []string{"social-dns:route>dns-t-home", "mode:direct:route>local", "mode:f:office:route>dns-t-office", "mode:f:home:route>dns-t-home"}; !reflect.DeepEqual(got, want) {
+	if got, want := dnsRuleOrder(dns), []string{"social-dns:route>dns-t-home", "mode:direct:route>dns-direct", "mode:f:office:route>dns-t-office", "mode:f:home:route>dns-t-home"}; !reflect.DeepEqual(got, want) {
 		t.Errorf("dns rules = %v, want %v", got, want)
 	}
 	for _, d := range dns["servers"].([]any) {
@@ -153,11 +153,11 @@ func TestBuildRouting(t *testing.T) {
 	if dns["final"] != "dns-selected" {
 		t.Errorf("dns final = %v", dns["final"])
 	}
-	// Direct names resolve locally. A list with its own OpenVPN tunnel asks that tunnel's pushed resolvers, and the settings' resolver
+	// Direct names resolve on the physical network (dns-direct). A list with its own OpenVPN tunnel asks that tunnel's pushed resolvers, and the settings' resolver
 	// through the same tunnel when they have no answer. The final route (the default tunnel, office) does the same, last.
-	want = []string{"ir-cidr-dns:route>local",
+	want = []string{"ir-cidr-dns:route>dns-direct",
 		"social-dns:evaluate>dns-pushed-t-home", "social-dns:respond", "social-dns:route>dns-t-home",
-		"mode:direct:route>local",
+		"mode:direct:route>dns-direct",
 		"mode:f:office:evaluate>dns-pushed-t-office", "mode:f:office:respond", "mode:f:office:route>dns-t-office",
 		"mode:f:home:evaluate>dns-pushed-t-home", "mode:f:home:respond", "mode:f:home:route>dns-t-home",
 		"mode:t:office:evaluate>dns-pushed-t-office", "mode:t:office:respond",
@@ -172,6 +172,9 @@ func TestBuildRouting(t *testing.T) {
 		m := d.(map[string]any)
 		switch m["type"] {
 		case LiveDNSType:
+			if m["direct"] == true { // the physical network's resolver has no tunnel
+				continue
+			}
 			servers[m["tag"].(string)] = m["detour"].(string)
 		case "openvpn":
 			pushed[m["tag"].(string)] = m["endpoint"].(string)

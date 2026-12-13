@@ -31,7 +31,7 @@ func snapshotFromPB(p *pb.Snapshot) (Snapshot, error) {
 		Tunnels: make([]TunnelSpec, 0, len(p.GetTunnels())), Lists: make([]ListSpec, 0, len(p.GetLists())),
 	}
 	if d := p.GetDns(); d != nil {
-		s.DNS = &DNSSpec{Type: d.GetType(), Server: d.GetServer(), FakeIP: d.GetFakeIp(), FakeIPRange: d.GetFakeIpRange(), Port: int(d.GetPort()), Path: d.GetPath()}
+		s.DNS = &DNSSpec{Type: d.GetType(), Server: d.GetServer(), FakeIP: d.GetFakeIp(), FakeIPRange: d.GetFakeIpRange(), Port: int(d.GetPort()), Path: d.GetPath(), Fallback: dnsResolvers(d.GetFallback()), Direct: dnsResolvers(d.GetDirect())}
 	}
 	if t := p.GetTun(); t != nil {
 		s.Tun = &TunSpec{Stack: t.GetStack(), MTU: int(t.GetMtu())}
@@ -160,4 +160,12 @@ func legacyToPB(l LegacyState) *pb.LegacyState {
 		r.Subscriptions[k] = x
 	}
 	return r
+}
+
+func dnsResolvers(in []*pb.DnsResolver) []DNSResolver {
+	var out []DNSResolver
+	for _, r := range in {
+		out = append(out, DNSResolver{Type: r.GetType(), Server: r.GetServer(), Port: int(r.GetPort()), Path: r.GetPath()})
+	}
+	return out
 }

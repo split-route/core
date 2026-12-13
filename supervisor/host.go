@@ -115,26 +115,28 @@ type host struct {
 
 	mu        sync.Mutex
 	vpnOn     bool
-	selected  string          // the core ID of the default tunnel; "" for none
-	pool      *config.Pool    // auto select's per-connection set sharing the default route; nil for none
-	blockQUIC bool            // refuse QUIC no list matched
-	blockSTUN bool            // refuse STUN
-	blockIPv6 bool            // refuse IPv6
-	stats     bool            // count the bytes the engine carries (config.Config.Stats); a tracker is only attached as the engine starts
-	vpnSince  time.Time       // when the VPN switch was turned on; zero while it is off
-	tlsPrint  string          // config.Config.TLSFingerprint
-	tlsFrag   bool            // config.Config.TLSFragment
-	tlsRecord bool            // config.Config.TLSRecordFragment
-	dnsType   string          // config.DNS.Type: how the tunnels' resolver is asked
-	dnsServer string          // config.DNS.Remote
-	dnsPort   uint16          // config.DNS.Port
-	dnsPath   string          // config.DNS.Path
-	fakeIP    bool            // config.DNS.FakeIP; a change restarts the engine
-	fakeRange string          // config.DNS.FakeIPRange
-	tunStack  string          // config.Inbound.Stack (tun mode)
-	tunMTU    int             // config.Inbound.MTU (tun mode)
-	final     api.FinalSpec   // where traffic no list matches goes; the tunnel is named, like a list's
-	wanted    []*wantedTunnel // the tunnels the engine loads
+	selected  string            // the core ID of the default tunnel; "" for none
+	pool      *config.Pool      // auto select's per-connection set sharing the default route; nil for none
+	blockQUIC bool              // refuse QUIC no list matched
+	blockSTUN bool              // refuse STUN
+	blockIPv6 bool              // refuse IPv6
+	stats     bool              // count the bytes the engine carries (config.Config.Stats); a tracker is only attached as the engine starts
+	vpnSince  time.Time         // when the VPN switch was turned on; zero while it is off
+	tlsPrint  string            // config.Config.TLSFingerprint
+	tlsFrag   bool              // config.Config.TLSFragment
+	tlsRecord bool              // config.Config.TLSRecordFragment
+	dnsType   string            // config.DNS.Type: how the tunnels' resolver is asked
+	dnsServer string            // config.DNS.Remote
+	dnsPort   uint16            // config.DNS.Port
+	dnsPath   string            // config.DNS.Path
+	dnsMore   []config.Resolver // config.DNS.Fallback
+	dnsDirect []config.Resolver // config.DNS.Direct
+	fakeIP    bool              // config.DNS.FakeIP; a change restarts the engine
+	fakeRange string            // config.DNS.FakeIPRange
+	tunStack  string            // config.Inbound.Stack (tun mode)
+	tunMTU    int               // config.Inbound.MTU (tun mode)
+	final     api.FinalSpec     // where traffic no list matches goes; the tunnel is named, like a list's
+	wanted    []*wantedTunnel   // the tunnels the engine loads
 	waiting   map[string]string
 	views     map[string]*view
 	lists     []hostList
@@ -211,13 +213,14 @@ func (h *host) engineUp() bool {
 }
 
 // setDNS chooses the resolver the tunnels use; a change is swapped in the running engine (a restart only when the engine is down).
-func (h *host) setDNS(typ, server string, port uint16, path string, fakeIP bool, fakeRange string) {
+func (h *host) setDNS(typ, server string, port uint16, path string, fakeIP bool, fakeRange string, more, direct []config.Resolver) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if h.dnsType == typ && h.dnsServer == server && h.dnsPort == port && h.dnsPath == path && h.fakeIP == fakeIP && h.fakeRange == fakeRange {
+	if h.dnsType == typ && h.dnsServer == server && h.dnsPort == port && h.dnsPath == path && h.fakeIP == fakeIP && h.fakeRange == fakeRange &&
+		slices.Equal(h.dnsMore, more) && slices.Equal(h.dnsDirect, direct) {
 		return
 	}
-	h.dnsType, h.dnsServer, h.dnsPort, h.dnsPath, h.fakeIP, h.fakeRange = typ, server, port, path, fakeIP, fakeRange
+	h.dnsType, h.dnsServer, h.dnsPort, h.dnsPath, h.fakeIP, h.fakeRange, h.dnsMore, h.dnsDirect = typ, server, port, path, fakeIP, fakeRange, more, direct
 	h.scheduleLocked()
 }
 
@@ -733,7 +736,7 @@ func (h *host) buildLocked() config.Config {
 		inbound.Stack, inbound.MTU = h.tunStack, h.tunMTU
 	}
 	cfg := config.Config{WorkDir: h.workDir, Default: h.selected, BlockQUIC: h.blockQUIC, BlockSTUN: h.blockSTUN, BlockIPv6: h.blockIPv6, Stats: h.stats, TLSFingerprint: h.tlsPrint, TLSFragment: h.tlsFrag, TLSRecordFragment: h.tlsRecord, Inbound: inbound,
-		DNS: config.DNS{Type: h.dnsType, Remote: h.dnsServer, Port: h.dnsPort, Path: h.dnsPath, FakeIP: h.fakeIP, FakeIPRange: h.fakeRange}, Log: config.Log{Level: "info"}}
+		DNS: config.DNS{Type: h.dnsType, Remote: h.dnsServer, Port: h.dnsPort, Path: h.dnsPath, FakeIP: h.fakeIP, FakeIPRange: h.fakeRange, Fallback: h.dnsMore, Direct: h.dnsDirect}, Log: config.Log{Level: "info"}}
 	byName := map[string]string{}
 	blocked := h.blockedLocked()
 	for _, w := range h.wanted {

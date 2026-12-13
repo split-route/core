@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"time"
 
+	core "github.com/split-route/core"
 	"github.com/split-route/core/config"
 	"github.com/split-route/core/platform/killswitch"
 	"github.com/split-route/core/platform/legacy"
@@ -28,6 +29,7 @@ type app struct {
 // newApp builds the service. A nil factory runs the real engine.
 func newApp(stateDir string, f func(config.Config) (supervisor.Engine, error)) (*app, error) {
 	a := &app{old: &legacy.Install{StateDir: stateDir}, restart: make(chan struct{}, 1)}
+	core.SystemResolvers = sysdns.Servers // the engine's "system" resolver asks the physical interface's servers itself
 	s, err := supervisor.New(supervisor.Config{
 		Version:    version,
 		WorkDir:    filepath.Join(stateDir, "engine"),

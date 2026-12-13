@@ -149,6 +149,106 @@ type DNS struct {
 	FakeIP bool `json:"fakeip,omitempty"`
 	// FakeIPRange is the IPv4 range the fake addresses come from, as a canonical CIDR ("" is DefaultFakeIPRange).
 	FakeIPRange string `json:"fakeip_range,omitempty"`
+	// Fallback are more resolvers the tunnels use, asked after Remote when it fails or is slow, in this order. Like Remote they are
+	// swapped in the running engine.
+	Fallback []Resolver `json:"fallback,omitempty"`
+	// Direct are the resolvers for names that resolve on the physical network (direct lists, and the final route when it is
+	// direct), asked in this order: each answers from the physical interface, outside every tunnel. Empty is the system's own
+	// (ResolverSystem). Swapped in the running engine.
+	Direct []Resolver `json:"direct,omitempty"`
+}
+
+// ResolverSystem is the Type of the resolver that is the system's: the servers set on the physical interface, then the system
+// resolver. Only Direct can hold it.
+const ResolverSystem = "system"
+
+// MaxResolvers is the most resolvers in one list (Fallback with Remote, or Direct).
+const MaxResolvers = 8
+
+// Resolver is one DNS server: Type is one of DNSTypes ("" is udp), Server an IP address or a name, Port 0 for the protocol's own,
+// Path for https. Type ResolverSystem has none of the rest.
+type Resolver struct {
+	Type   string `json:"type,omitempty"`
+	Server string `json:"server,omitempty"`
+	Port   uint16 `json:"port,omitempty"`
+	Path   string `json:"path,omitempty"`
+}
+
+// Tunnel is the list of resolvers the tunnels use, in the order they are asked: Remote (with Type, Port and Path), then Fallback.
+func (d DNS) Tunnel() []Resolver {
+	out := []Resolver{Resolver{Type: d.Type, Server: d.Remote, Port: d.Port, Path: d.Path}.normalized("1.1.1.1")}
+	for _, r := range normalizedAll(d.Fallback) {
+		if !slices.Contains(out, r) { // the same as Remote is no fallback
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+// DirectList is Direct, or the system's resolver when none was chosen.
+func (d DNS) DirectList() []Resolver {
+	if len(d.Direct) == 0 {
+		return []Resolver{{Type: ResolverSystem}}
+	}
+	return normalizedAll(d.Direct)
+}
+
+// normalized spells the defaults out: udp for "", def for no server.
+func (r Resolver) normalized(def string) Resolver {
+	if r.Type == "" {
+		r.Type = "udp"
+	}
+	if r.Server == "" && r.Type != ResolverSystem {
+		r.Server = def
+	}
+	return r
+}
+
+func normalizedAll(rs []Resolver) []Resolver {
+	out := make([]Resolver, len(rs))
+	for i, r := range rs {
+		out[i] = r.normalized("1.1.1.1")
+	}
+	return out
+}
+
+// Validate checks one resolver of a list: system is allowed only where allowSystem says so.
+func (r Resolver) Validate(allowSystem bool) error {
+	if r.Type == ResolverSystem {
+		if !allowSystem {
+			return errors.New("dns: the system resolver can only be a direct resolver")
+		}
+		if r.Server != "" || r.Port != 0 || r.Path != "" {
+			return errors.New("dns: the system resolver has no server, port or path")
+		}
+		return nil
+	}
+	if !slices.Contains(DNSTypes, r.Type) {
+		return fmt.Errorf("dns type %q is not one of udp, tcp, tls, https, quic", r.Type)
+	}
+	if r.Server != "" && !ValidResolverHost(r.Server) {
+		return fmt.Errorf("dns server %q must be an IP address without a zone, or a name", r.Server)
+	}
+	if !ValidResolverPath(r.Path) || (r.Path != "" && r.Type != "https") {
+		return fmt.Errorf("dns path %q must be empty, or an absolute path with no query, for an https resolver", r.Path)
+	}
+	return nil
+}
+
+// ValidateResolvers checks a list: at most MaxResolvers, each valid, none twice.
+func ValidateResolvers(rs []Resolver, allowSystem bool) error {
+	if len(rs) > MaxResolvers {
+		return fmt.Errorf("dns: at most %d resolvers in a list", MaxResolvers)
+	}
+	for i, r := range rs {
+		if err := r.Validate(allowSystem); err != nil {
+			return err
+		}
+		if slices.Contains(rs[:i], r) {
+			return fmt.Errorf("dns: resolver %s %s twice", r.Type, r.Server)
+		}
+	}
+	return nil
 }
 
 // DefaultFakeIPRange is DNS.FakeIPRange when none was chosen: the benchmarking block, which no network routes.
@@ -357,6 +457,12 @@ func (c Config) Validate() error {
 		return fmt.Errorf("dns path %q must be empty, or an absolute path with no query, for an https resolver", c.DNS.Path)
 	}
 	if err := ValidFakeIPRange(c.DNS.FakeIPRange); err != nil {
+		return err
+	}
+	if err := ValidateResolvers(c.DNS.Fallback, false); err != nil {
+		return err
+	}
+	if err := ValidateResolvers(c.DNS.Direct, true); err != nil {
 		return err
 	}
 	if !ValidTLSFingerprint(c.TLSFingerprint) {

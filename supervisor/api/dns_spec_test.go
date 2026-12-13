@@ -26,3 +26,26 @@ func TestDNSSpecAcceptsANamePortAndPath(t *testing.T) {
 		}
 	}
 }
+
+func TestDNSSpecResolverLists(t *testing.T) {
+	sys := DNSResolver{Type: "system"}
+	for _, tc := range []struct {
+		name string
+		d    DNSSpec
+		ok   bool
+	}{
+		{"system among direct", DNSSpec{Direct: []DNSResolver{sys, {Server: "8.8.4.4"}}}, true},
+		{"a fallback with a name, port and path", DNSSpec{Fallback: []DNSResolver{{Type: "https", Server: "dns.example.com", Port: 8443, Path: "/q"}}}, true},
+		{"system as a fallback", DNSSpec{Fallback: []DNSResolver{sys}}, false},
+		{"system with a port", DNSSpec{Direct: []DNSResolver{{Type: "system", Port: 53}}}, false},
+		{"a non-canonical address", DNSSpec{Direct: []DNSResolver{{Server: "08.8.4.4"}}}, false},
+		{"loopback", DNSSpec{Direct: []DNSResolver{{Server: "127.0.0.1"}}}, false},
+		{"an upper-case name", DNSSpec{Direct: []DNSResolver{{Server: "DNS.example.com"}}}, false},
+		{"a port out of range", DNSSpec{Direct: []DNSResolver{{Server: "8.8.4.4", Port: 70000}}}, false},
+		{"twice", DNSSpec{Direct: []DNSResolver{{Server: "8.8.4.4"}, {Server: "8.8.4.4"}}}, false},
+	} {
+		if err := (Snapshot{DNS: &tc.d}).Validate(); (err == nil) != tc.ok {
+			t.Errorf("%s: error %v, want ok=%v", tc.name, err, tc.ok)
+		}
+	}
+}

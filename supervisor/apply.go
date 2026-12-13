@@ -141,7 +141,14 @@ func (a *Supervisor) Apply(s api.Snapshot) error {
 	if s.DNS != nil {
 		dns = *s.DNS
 	}
-	a.host.setDNS(dns.Type, dns.Server, uint16(dns.Port), dns.Path, dns.FakeIP, dns.FakeIPRange)
+	var more, direct []config.Resolver
+	for _, r := range dns.Fallback {
+		more = append(more, r.Config())
+	}
+	for _, r := range dns.Direct {
+		direct = append(direct, r.Config())
+	}
+	a.host.setDNS(dns.Type, dns.Server, uint16(dns.Port), dns.Path, dns.FakeIP, dns.FakeIPRange, more, direct)
 	var tun api.TunSpec
 	if s.Tun != nil {
 		tun = *s.Tun
