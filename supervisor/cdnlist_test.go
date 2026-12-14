@@ -1,7 +1,6 @@
 package supervisor
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -16,13 +15,12 @@ import (
 )
 
 func TestRefreshCDNChecksTheChecksumAndKeepsTheList(t *testing.T) {
-	base, err := os.ReadFile("geo/cdn.json")
+	base, err := os.ReadFile("geo/cdn.txt")
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = geo.SetCDN(base) })
-	trim := bytes.TrimSpace(base)
-	body := append(append([]byte{}, trim[:len(trim)-2]...), []byte(`,{"ip_cidr":["8.8.8.0/24"]}]}`)...)
+	body := append(append([]byte{}, base...), []byte("8.8.8.0/24\n")...)
 	sum := sha256.Sum256(body)
 	good, hits := hex.EncodeToString(sum[:]), 0
 	sums := &good

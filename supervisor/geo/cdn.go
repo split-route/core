@@ -2,18 +2,18 @@ package geo
 
 import (
 	_ "embed"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/netip"
+	"strings"
 	"sync/atomic"
 )
 
 // The address ranges of CDNs (Cloudflare, CloudFront, Fastly, Gcore and the Iranian ones), merged in one list by the routing-rules
-// project (geoip-cdn.json, a sing-box rule-set). A server behind one is reached through an edge that can be anywhere, so its own
-// country is not in its address. cdn.json is the list as of the build; the service replaces it with a newer one it downloaded (SetCDN).
+// project (txt/ip/cdn.txt, one range per line). A server behind one is reached through an edge that can be anywhere, so its own
+// country is not in its address. cdn.txt is the list as of the build; the service replaces it with a newer one it downloaded (SetCDN).
 //
-//go:embed cdn.json
+//go:embed cdn.txt
 var cdnBase []byte
 
 var cdnRanges atomic.Pointer[[]netip.Prefix]
@@ -29,25 +29,18 @@ func init() {
 // minCDN is the fewest ranges a list may hold: a list of a few entries is a broken download, and would unmark every CDN.
 const minCDN = 100
 
-// ParseCDN reads a sing-box rule-set of addresses ({"rules":[{"ip_cidr":[...]}]}).
+// ParseCDN reads a list of ranges, one per line. Blank lines and lines starting with # are skipped.
 func ParseCDN(b []byte) ([]netip.Prefix, error) {
-	var v struct {
-		Rules []struct {
-			IPCIDR []string `json:"ip_cidr"`
-		} `json:"rules"`
-	}
-	if err := json.Unmarshal(b, &v); err != nil {
-		return nil, err
-	}
 	var out []netip.Prefix
-	for _, r := range v.Rules {
-		for _, s := range r.IPCIDR {
-			p, err := netip.ParsePrefix(s)
-			if err != nil {
-				return nil, fmt.Errorf("bad range %q", s)
-			}
-			out = append(out, p.Masked())
+	for _, s := range strings.Split(string(b), "\n") {
+		if s = strings.TrimSpace(s); s == "" || s[0] == '#' {
+			continue
 		}
+		p, err := netip.ParsePrefix(s)
+		if err != nil {
+			return nil, fmt.Errorf("bad range %q", s)
+		}
+		out = append(out, p.Masked())
 	}
 	if len(out) < minCDN {
 		return nil, fmt.Errorf("only %d ranges", len(out))

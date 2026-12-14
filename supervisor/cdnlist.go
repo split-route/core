@@ -21,8 +21,8 @@ import (
 // blocks GitHub never goes back further than the last good list. The request carries no address of the user's.
 
 const (
-	cdnListFile  = "geoip-cdn.json"                 // its name in the work dir
-	cdnListPath  = "sing-box/source/geoip-cdn.json" // its path in the release branch, and in SHA256SUMS
+	cdnListFile  = "geoip-cdn.txt"  // its name in the work dir
+	cdnListPath  = "txt/ip/cdn.txt" // its path in the release branch, and in SHA256SUMS
 	cdnEvery     = 24 * time.Hour
 	cdnFirstWait = time.Minute // not in the way of the start
 	cdnMaxBytes  = 4 << 20

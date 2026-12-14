@@ -10,26 +10,23 @@ import (
 func list(n int, extra ...string) []byte {
 	var r []string
 	for i := range n {
-		r = append(r, fmt.Sprintf("%q", fmt.Sprintf("10.%d.0.0/16", i%250)))
+		r = append(r, fmt.Sprintf("10.%d.0.0/16", i%250))
 	}
-	for _, e := range extra {
-		r = append(r, fmt.Sprintf("%q", e))
-	}
-	return []byte(`{"version":1,"rules":[{"ip_cidr":[` + strings.Join(r, ",") + `]}]}`)
+	return []byte(strings.Join(append(r, extra...), "\n") + "\n")
 }
 
 func TestParseCDNRefusesBrokenLists(t *testing.T) {
 	for name, b := range map[string][]byte{
-		"not json":     []byte("<html>"),
-		"too few":      list(5),
-		"a bad range":  list(150, "not-a-range"),
-		"empty object": []byte(`{}`),
+		"not a list":  []byte("<html>"),
+		"too few":     list(5),
+		"a bad range": list(150, "not-a-range"),
+		"empty":       nil,
 	} {
 		if _, err := ParseCDN(b); err == nil {
 			t.Errorf("%s was accepted", name)
 		}
 	}
-	if p, err := ParseCDN(list(150)); err != nil || len(p) != 150 {
+	if p, err := ParseCDN(append([]byte("# note\n\n"), list(150)...)); err != nil || len(p) != 150 {
 		t.Fatalf("%d %v", len(p), err)
 	}
 }
