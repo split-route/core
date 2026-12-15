@@ -26,7 +26,52 @@ type chainOptions struct {
 }
 
 // chainStagger is how long a member has to answer before the next one is asked too. A member that fails hands over at once.
-const chainStagger = 800 * time.Millisecond
+const chainStagger = 500 * time.Millisecond
+
+// chainMemoryTTL is how long a chain keeps asking the member that last won first. After it, and after a network change, the
+// chain's own order (the system's resolvers before public ones, say) gets its chance again.
+const chainMemoryTTL = 10 * time.Minute
+
+// chainMemory is the member of a chain that last gave the winning answer: the next exchange asks it first, then the rest in their
+// order, so a network where the first members are silent pays the stagger once, not on every name. The zero value is ready.
+type chainMemory struct {
+	mu    sync.Mutex
+	index int
+	since time.Time // when index became the member asked first; a win by the same member doesn't extend it
+}
+
+// first is the member to ask first: the remembered one, or 0 when there is none, it has expired, or it is out of range.
+func (c *chainMemory) first(n int) int {
+	if c == nil {
+		return 0
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.index <= 0 || c.index >= n || time.Since(c.since) >= chainMemoryTTL {
+		return 0
+	}
+	return c.index
+}
+
+func (c *chainMemory) remember(i int) {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if i != c.index || time.Since(c.since) >= chainMemoryTTL {
+		c.index, c.since = i, time.Now()
+	}
+}
+
+func (c *chainMemory) forget() {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	c.index = 0
+	c.mu.Unlock()
+}
 
 // poisonRanges are answers a resolver gives for a name it was told to block, never a proxy server's address: Iran's block-page range
 // (Hiddify ignores the same), and the unspecified and loopback addresses other networks use.
@@ -55,6 +100,7 @@ type chainDNS struct {
 	once    sync.Once
 	members []adapter.DNSTransport
 	err     error
+	mem     chainMemory
 }
 
 // resolve finds the members once they exist: they are Dependencies, so the engine has built and started them before this one is used.
@@ -81,6 +127,7 @@ func (c *chainDNS) Start(adapter.StartStage, *adapter.Scope) error { return nil 
 
 // Reset is passed on: a network change makes every member's connections stale.
 func (c *chainDNS) Reset() {
+	c.mem.forget()
 	if ms, err := c.resolve(); err == nil {
 		for _, t := range ms {
 			t.Reset()
@@ -97,7 +144,7 @@ func (c *chainDNS) Exchange(ctx context.Context, m *mDNS.Msg) (*mDNS.Msg, error)
 	for i, t := range ms {
 		ex[i] = t.Exchange
 	}
-	return exchangeChain(ctx, m, ex, chainStagger)
+	return exchangeChain(ctx, m, ex, chainStagger, &c.mem)
 }
 
 func (c *chainDNS) ExchangeAsync(ctx context.Context, m *mDNS.Msg, cb func(*mDNS.Msg, error)) {
@@ -105,18 +152,28 @@ func (c *chainDNS) ExchangeAsync(ctx context.Context, m *mDNS.Msg, cb func(*mDNS
 }
 
 // exchangeChain asks members in order: member i+1 starts when member i fails or after stagger, whichever comes first, and the first
-// usable answer wins (the rest are cancelled). Without one, the last error is returned.
-func exchangeChain(ctx context.Context, m *mDNS.Msg, members []func(context.Context, *mDNS.Msg) (*mDNS.Msg, error), stagger time.Duration) (*mDNS.Msg, error) {
-	return exchangeChainWith(ctx, m, members, stagger, usable)
+// usable answer wins (the rest are cancelled). Without one, the last error is returned. With mem, the member that last won is asked
+// first (then the rest in order) and the winner is remembered; nil keeps the order fixed.
+func exchangeChain(ctx context.Context, m *mDNS.Msg, members []func(context.Context, *mDNS.Msg) (*mDNS.Msg, error), stagger time.Duration, mem *chainMemory) (*mDNS.Msg, error) {
+	return exchangeChainWith(ctx, m, members, stagger, mem, usable)
 }
 
 // exchangeChainWith is exchangeChain with its own test of what a member's answer is worth: ok returns nil for one that wins.
-func exchangeChainWith(ctx context.Context, m *mDNS.Msg, members []func(context.Context, *mDNS.Msg) (*mDNS.Msg, error), stagger time.Duration, ok func(*mDNS.Msg) error) (*mDNS.Msg, error) {
+func exchangeChainWith(ctx context.Context, m *mDNS.Msg, members []func(context.Context, *mDNS.Msg) (*mDNS.Msg, error), stagger time.Duration, mem *chainMemory, ok func(*mDNS.Msg) error) (*mDNS.Msg, error) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	type result struct {
-		msg *mDNS.Msg
-		err error
+		index int
+		msg   *mDNS.Msg
+		err   error
+	}
+	first := mem.first(len(members))
+	order := make([]int, 0, len(members))
+	order = append(order, first)
+	for i := range members {
+		if i != first {
+			order = append(order, i)
+		}
 	}
 	results := make(chan result, len(members))
 	start := func(i int) {
@@ -125,7 +182,7 @@ func exchangeChainWith(ctx context.Context, m *mDNS.Msg, members []func(context.
 			if err == nil {
 				err = ok(r)
 			}
-			results <- result{r, err}
+			results <- result{i, r, err}
 		}()
 	}
 	next, pending := 0, 0
@@ -136,13 +193,14 @@ func exchangeChainWith(ctx context.Context, m *mDNS.Msg, members []func(context.
 		select {
 		case <-timer.C:
 			if next < len(members) {
-				start(next)
+				start(order[next])
 				next, pending = next+1, pending+1
 				timer.Reset(stagger)
 			}
 		case r := <-results:
 			pending--
 			if r.err == nil {
+				mem.remember(r.index)
 				return r.msg, nil
 			}
 			lastErr = r.err

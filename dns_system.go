@@ -191,7 +191,7 @@ func (s *systemDNS) Exchange(ctx context.Context, m *mDNS.Msg) (*mDNS.Msg, error
 	if len(ex) == 0 {
 		return nil, errors.New("dns: no system resolver")
 	}
-	return exchangeChainWith(ctx, m, ex, chainStagger, answered)
+	return exchangeChainWith(ctx, m, ex, chainStagger, nil, answered) // the interface's servers change, so an index can't be kept
 }
 
 func (s *systemDNS) ExchangeAsync(ctx context.Context, m *mDNS.Msg, cb func(*mDNS.Msg, error)) {

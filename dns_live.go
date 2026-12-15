@@ -108,6 +108,7 @@ func (s *dnsSettings) construct(ctx context.Context, logger log.ContextLogger, t
 type liveInner struct {
 	ts    []adapter.DNSTransport // the real transports, in the order they are asked
 	scope *adapter.Scope         // what the real transports registered to be closed with
+	mem   chainMemory            // new settings build a new inner, so a remembered index always names one of ts
 }
 
 func (in *liveInner) start(stage adapter.StartStage) error {
@@ -120,6 +121,7 @@ func (in *liveInner) start(stage adapter.StartStage) error {
 }
 
 func (in *liveInner) reset() {
+	in.mem.forget()
 	for _, t := range in.ts {
 		t.Reset()
 	}
@@ -133,7 +135,7 @@ func (in *liveInner) exchange(ctx context.Context, m *mDNS.Msg) (*mDNS.Msg, erro
 	for i, t := range in.ts {
 		ex[i] = t.Exchange
 	}
-	return exchangeChainWith(ctx, m, ex, chainStagger, answered)
+	return exchangeChainWith(ctx, m, ex, chainStagger, &in.mem, answered)
 }
 
 // liveDNS is a DNS transport that forwards to the current real one.
