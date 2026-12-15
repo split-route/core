@@ -432,13 +432,13 @@ func TestBuildResolvesProxyServersOverDoH(t *testing.T) {
 	}
 	boot, _ := servers["dns-bootstrap"].(map[string]any)
 	members, _ := boot["servers"].([]any)
-	if boot["type"] != ChainDNSType || len(members) != len(bootstrapMembers) || boot["detour"] != nil {
+	if boot["type"] != ChainDNSType || len(members) != len(BootstrapMembers) || boot["detour"] != nil {
 		t.Fatalf("bootstrap server = %v: a chain of every member, direct", boot)
 	}
 	// Plain UDP to a public address first, as Hiddify asks; every member direct; the encrypted ones fragment their handshake.
 	for i, tag := range members {
 		m, _ := servers[tag.(string)].(map[string]any)
-		if m == nil || m["detour"] != nil || m["type"] != bootstrapMembers[i]["type"] {
+		if m == nil || m["detour"] != nil || m["type"] != BootstrapMembers[i]["type"] {
 			t.Errorf("member %d = %v", i, m)
 			continue
 		}

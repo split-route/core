@@ -55,17 +55,17 @@ const (
 	TunDNSAddr = "172.19.0.2"
 )
 
-// bootstrapTag is the DNS server that finds proxy tunnels' servers by name: a chain (ChainDNSType) of bootstrapMembers.
+// bootstrapTag is the DNS server that finds proxy tunnels' servers by name: a chain (ChainDNSType) of BootstrapMembers.
 const bootstrapTag = "dns-bootstrap"
 
 // ChainDNSType is the sing-box type of a DNS server that asks its members in turn and takes the first usable answer, registered by
 // the engine.
 const ChainDNSType = "splitroute-chain"
 
-// bootstrapMembers are the public resolvers proxy servers' names are asked of, direct, in this order (Hiddify's direct DNS group):
+// BootstrapMembers are the public resolvers proxy servers' names are asked of, direct, in this order (Hiddify's direct DNS group):
 // plain UDP first, then TCP, then encrypted ones whose handshake is fragmented so a filter reading the server name misses it. A member
 // that fails or gives a block-page answer hands over to the next.
-var bootstrapMembers = []map[string]any{
+var BootstrapMembers = []map[string]any{
 	{"type": "udp", "server": "1.1.1.1"},
 	{"type": "udp", "server": "8.8.8.8"},
 	{"type": "tcp", "server": "1.1.1.1"},
@@ -76,9 +76,9 @@ var bootstrapMembers = []map[string]any{
 
 // bootstrapServers are the bootstrap chain and its members, as DNS servers of the built config.
 func bootstrapServers() []map[string]any {
-	tags := make([]string, len(bootstrapMembers))
-	out := make([]map[string]any, 0, len(bootstrapMembers)+1)
-	for i, m := range bootstrapMembers {
+	tags := make([]string, len(BootstrapMembers))
+	out := make([]map[string]any, 0, len(BootstrapMembers)+1)
+	for i, m := range BootstrapMembers {
 		tags[i] = fmt.Sprintf("%s-%d", bootstrapTag, i+1)
 		s := maps.Clone(m)
 		s["tag"] = tags[i]
