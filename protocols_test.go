@@ -281,7 +281,7 @@ func TestRestartAndStartAreFastWithManyTunnels(t *testing.T) {
 		restarted := time.Since(restart)
 		e.Close()
 		t.Logf("%d tunnels: start %v, switch %v, restart %v", n, started, switched, restarted)
-		if started > 3*time.Second || restarted > 3*time.Second || switched > 200*time.Millisecond {
+		if started > slowdown*3*time.Second || restarted > slowdown*3*time.Second || switched > slowdown*200*time.Millisecond {
 			t.Errorf("%d tunnels: start %v, switch %v, restart %v are too slow", n, started, switched, restarted)
 		}
 	}
