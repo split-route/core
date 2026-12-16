@@ -86,7 +86,6 @@ func (a *Supervisor) watch(ctx context.Context) {
 				a.hub.publish(api.Event{Status: &st})
 			}
 			for _, s := range a.Speeds(lastSpeed) {
-				s := s
 				lastSpeed = max(lastSpeed, s.T)
 				a.hub.publish(api.Event{Speed: &s})
 			}

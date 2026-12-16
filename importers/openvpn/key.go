@@ -34,7 +34,7 @@ func DecryptKey(keyPEM, password string) (string, error) {
 		key, err := pkcs8.ParsePKCS8PrivateKey(block.Bytes, []byte(password))
 		if err != nil {
 			// The library does not separate a wrong password from an unsupported cipher; say both.
-			return "", fmt.Errorf("%w (or the key uses an encryption this app can't read: %v)", ErrKeyPasswordWrong, err)
+			return "", fmt.Errorf("%w (or the key uses an encryption this app can't read: %w)", ErrKeyPasswordWrong, err)
 		}
 		der, err := x509.MarshalPKCS8PrivateKey(key)
 		if err != nil {

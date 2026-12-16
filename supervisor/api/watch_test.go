@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"io"
 	"testing"
 
@@ -68,7 +69,7 @@ func TestTestStreamSendsOneEventPerServerAndEnds(t *testing.T) {
 	got := map[string]int32{}
 	for {
 		e, err := st.Recv()
-		if err == io.EOF {
+		if errors.Is(err, io.EOF) {
 			break
 		}
 		if err != nil {

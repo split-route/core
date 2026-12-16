@@ -183,7 +183,7 @@ func regexEntry(v string) (Entry, bool, error) {
 	}
 	re, err := regexp.Compile(p)
 	if err != nil {
-		return Entry{}, true, fmt.Errorf("regexp %q is not a valid pattern: %v", p, err)
+		return Entry{}, true, fmt.Errorf("regexp %q is not a valid pattern: %w", p, err)
 	}
 	if re.MatchString("") {
 		return Entry{}, true, fmt.Errorf("regexp %q matches every name, so it would route everything", p)

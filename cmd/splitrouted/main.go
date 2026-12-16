@@ -125,7 +125,12 @@ func serve(stateDir string) error {
 	}
 	srv := grpc.NewServer(append(api.ServerOptions(), grpc.Creds(ipc.Credentials(ipc.RootOrConsoleUser())))...)
 	api.Register(srv, a)
-	go srv.Serve(ln)
+	go func() {
+		// Stop (below, when the service ends) makes Serve return nil; anything else is the socket failing under it.
+		if err := srv.Serve(ln); err != nil {
+			log.Printf("control socket: %v", err)
+		}
+	}()
 	defer srv.Stop()
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()

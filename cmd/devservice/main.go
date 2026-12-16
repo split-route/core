@@ -138,7 +138,11 @@ func main() {
 		srv.Stop()
 	}()
 	log.Printf("devservice: listening on %s", *sock)
-	go s.Run(ctx)
+	go func() {
+		if err := s.Run(ctx); err != nil {
+			log.Printf("devservice: supervisor: %v", err)
+		}
+	}()
 	if err := srv.Serve(ln); err != nil {
 		log.Printf("devservice: %v", err)
 	}

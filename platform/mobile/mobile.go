@@ -96,7 +96,8 @@ func Start(stateDir, socketPath, version string, platform Platform) error {
 	uid := uint32(os.Getuid())
 	srv := grpc.NewServer(append(api.ServerOptions(), grpc.Creds(ipc.Credentials(func(peer ipc.Peer) bool { return peer.UID == uid })))...)
 	api.Register(srv, backend{sup})
-	go srv.Serve(ln)
+	// Serve returns when Stop closes it; the app sees a socket that fails as its calls failing, so there is nothing to report here.
+	go func() { _ = srv.Serve(ln) }()
 	ctx, cancel := context.WithCancel(context.Background())
 	r := &running{cancel: cancel, srv: srv, ln: ln, sock: socketPath, done: make(chan struct{})}
 	go func() {

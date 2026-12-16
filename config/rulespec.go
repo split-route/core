@@ -186,7 +186,7 @@ func (s RuleSpec) fields() []specField {
 		{"process_path_regex", s.ProcessPathRegex, func(v string) error {
 			re, err := regexp.Compile(strings.TrimSpace(v))
 			if err != nil {
-				return fmt.Errorf("%q is not a valid pattern: %v", v, err)
+				return fmt.Errorf("%q is not a valid pattern: %w", v, err)
 			}
 			if strings.TrimSpace(v) == "" || re.MatchString("") {
 				return fmt.Errorf("%q matches every program", v)

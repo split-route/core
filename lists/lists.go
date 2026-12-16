@@ -162,7 +162,7 @@ func Fetch(base, cacheDir string, names []string, save bool) (map[string][]byte,
 		}
 		b, cerr := os.ReadFile(cached)
 		if cerr != nil {
-			return nil, warn, fmt.Errorf("%s: %v, and no cached copy", file, err)
+			return nil, warn, fmt.Errorf("%s: %w, and no cached copy", file, err)
 		}
 		warn = append(warn, fmt.Sprintf("%s: %v; using cached copy", file, err))
 		out[n] = b
