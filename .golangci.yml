@@ -1,0 +1,50 @@
+# golangci-lint v2. The standard set (errcheck, govet, ineffassign, staticcheck, unused) plus linters that find bugs, not style:
+# style is gofmt's. Run with the build tags, as CI does: golangci-lint run --build-tags "$TAGS".
+version: "2"
+
+linters:
+  default: standard
+  enable:
+    - bodyclose # an HTTP response body left open leaks the connection
+    - errorlint # errors compared with == or asserted with a type switch miss wrapped ones
+    - nilerr # returns nil after checking an error is not nil
+    - misspell
+    - unconvert
+    - copyloopvar
+  settings:
+    staticcheck:
+      checks:
+        - all
+        - -ST1000 # package comments
+        - -ST1003 # initialisms in names
+        - -ST1005 # capitalized error strings: many are shown to the person as they are, as sentences
+        - -QF1001 # De Morgan rewrites
+        - -QF1008 # embedded field selectors written out
+        - -QF1011 # explicit types in var declarations
+        - -ST1021 # doc comment forms
+        - -ST1022
+    misspell:
+      ignore-rules:
+        - strat # a strategy, in the Auto tests
+    errcheck:
+      # Closing and writing to what is being torn down or logged: nothing to do with the error.
+      exclude-functions:
+        - (io.Closer).Close
+        - (net.Conn).Close
+        - (net.Listener).Close
+        - (*os.File).Close
+        - fmt.Fprintf
+        - fmt.Fprintln
+        - fmt.Fprint
+  exclusions:
+    generated: strict
+    presets:
+      - std-error-handling
+    rules:
+      # A test's setup and teardown: a failure there shows as the test failing, not as a lost error.
+      - path: _test\.go
+        linters: [errcheck, nilerr]
+
+formatters:
+  enable:
+    - gofmt
