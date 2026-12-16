@@ -132,8 +132,12 @@ func ModeName(s string) string {
 func finalMode(id string) string    { return ModeName("f:" + id) }
 func selectedMode(id string) string { return ModeName("t:" + id) }
 
+// bypassMode is selectedMode for a default tunnel with Bypass and no Pool: the same resolvers, and its bypass rule on.
+func bypassMode(id string) string { return ModeName("b:" + id) }
+
 // Mode is the run-time state of c that Build leaves out of the sing-box config, as a mode name: the final route, and, when the
-// final route is the default tunnel and that tunnel has server DNS, which tunnel's resolvers to ask first. Build emits a rule for
+// final route is the default tunnel and that tunnel has server DNS, which tunnel's resolvers to ask first, or when it alone carries
+// the final route (no Pool) and has Bypass, that its bypass applies. Build emits a rule for
 // every value this can return, so switching between them never needs a new config.
 func (c Config) Mode() string {
 	switch c.Final.Action {
@@ -148,6 +152,9 @@ func (c Config) Mode() string {
 	if len(c.Tunnels) > 0 {
 		id := c.DefaultID()
 		for _, t := range c.Tunnels {
+			if t.ID == id && len(t.Bypass) > 0 && c.Pool == nil {
+				return bypassMode(id)
+			}
 			if t.ID == id && t.UsesServerDNS() {
 				return selectedMode(id)
 			}
@@ -396,6 +403,17 @@ func Build(c Config) ([]byte, error) {
 		}
 	}
 
+	// A tunnel's bypass (Tunnel.Bypass) after every list, so a list still decides what it names: only what would take the final
+	// route through that tunnel goes direct instead. Before the QUIC rule: going direct, QUIC is fine.
+	for _, t := range c.Tunnels {
+		if len(t.Bypass) == 0 {
+			continue
+		}
+		for _, mode := range []string{finalMode(t.ID), bypassMode(t.ID)} {
+			routeRules = append(routeRules, map[string]any{"clash_mode": mode, "ip_cidr": t.Bypass, "action": "route", "outbound": "direct"})
+		}
+	}
+
 	// QUIC no list matched is refused, after every list: a flow whose name was read already matched a list above
 	// (and QUIC to a listed server goes where its list says), so only the unreadable or unlisted is turned away.
 	if c.BlockQUIC {
@@ -415,9 +433,18 @@ func Build(c Config) ([]byte, error) {
 	}
 	fakeFirst(map[string]any{"clash_mode": ModeNeutral})
 	for _, t := range c.Tunnels { // the default tunnel is final: its pushed resolvers first, then the selector's
+		modes := []string{}
 		if serverDNS[t.ID] {
-			fakeFirst(map[string]any{"clash_mode": selectedMode(t.ID)})
-			pushedFirst(map[string]any{"clash_mode": selectedMode(t.ID)}, t.ID)
+			modes = append(modes, selectedMode(t.ID))
+		}
+		if len(t.Bypass) > 0 {
+			modes = append(modes, bypassMode(t.ID))
+		}
+		for _, m := range modes {
+			fakeFirst(map[string]any{"clash_mode": m})
+			if serverDNS[t.ID] {
+				pushedFirst(map[string]any{"clash_mode": m}, t.ID)
+			}
 		}
 	}
 

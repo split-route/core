@@ -11,6 +11,7 @@ import (
 
 	"github.com/split-route/core"
 	"github.com/split-route/core/config"
+	"github.com/split-route/core/importers/openvpn"
 	"github.com/split-route/core/rules"
 	"github.com/split-route/core/supervisor/api"
 )
@@ -20,7 +21,8 @@ import (
 // say where traffic would go once connected.
 type routingState struct {
 	known    bool
-	tunnels  []api.TunnelSpec // IDs and names are used; options and profiles are not kept
+	tunnels  []api.TunnelSpec    // IDs and names are used; options and profiles are not kept
+	bypass   map[string][]string // an OpenVPN tunnel's bypass (config.Tunnel.Bypass), by ID: read from its profile here
 	selected string
 	final    api.FinalSpec
 	quic     bool
@@ -30,11 +32,17 @@ type routingState struct {
 
 func (a *Supervisor) rememberRouting(s api.Snapshot) {
 	ts := make([]api.TunnelSpec, len(s.Tunnels))
+	bypass := map[string][]string{}
 	for i, t := range s.Tunnels {
 		ts[i] = api.TunnelSpec{ID: t.ID, Name: t.Name}
+		if t.Protocol == api.ProtocolOpenVPN {
+			if p, err := checkProfile([]byte(t.Profile)); err == nil { // like connect: a profile the engine refuses carries no traffic
+				bypass[t.ID] = openvpn.Bypass(p)
+			}
+		}
 	}
 	a.mu.Lock()
-	a.routing = routingState{known: true, tunnels: ts, selected: s.Selected, final: s.Final, quic: s.BlockQUIC && s.ListsOn, stun: s.BlockSTUN, ipv6: s.BlockIPv6}
+	a.routing = routingState{known: true, tunnels: ts, bypass: bypass, selected: s.Selected, final: s.Final, quic: s.BlockQUIC && s.ListsOn, stun: s.BlockSTUN, ipv6: s.BlockIPv6}
 	a.mu.Unlock()
 }
 
@@ -58,7 +66,7 @@ func (a *Supervisor) RouteTest(query string) (api.RouteResult, error) {
 	for _, t := range rs.tunnels {
 		byName[strings.ToLower(t.Name)] = t.ID
 		names[t.ID] = t.Name
-		cfg.Tunnels = append(cfg.Tunnels, config.Tunnel{ID: t.ID, Name: t.Name, Protocol: "trojan", Options: placeholderOptions})
+		cfg.Tunnels = append(cfg.Tunnels, config.Tunnel{ID: t.ID, Name: t.Name, Protocol: "trojan", Options: placeholderOptions, Bypass: rs.bypass[t.ID]})
 	}
 	if len(cfg.Tunnels) == 0 {
 		cfg.Tunnels = []config.Tunnel{{ID: "none", Name: "none", Protocol: "trojan", Options: placeholderOptions}}
@@ -66,6 +74,10 @@ func (a *Supervisor) RouteTest(query string) (api.RouteResult, error) {
 	cfg.Default = rs.selected
 	if _, ok := names[cfg.Default]; !ok {
 		cfg.Default = cfg.Tunnels[0].ID
+	}
+	if a.host.pooled() {
+		// Only whether there is a pool matters here (a pool turns the default tunnel's bypass off: Config.Mode), not who is in it.
+		cfg.Pool = &config.Pool{Strategy: "round_robin", Members: []string{cfg.Default}}
 	}
 	cfg.Final = config.Final{Action: rs.final.Action}
 	if rs.final.Action == rules.Tunnel && rs.final.Tunnel != "" {

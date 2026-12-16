@@ -96,6 +96,10 @@ type Tunnel struct {
 	// The zero value is the default: ask the pushed resolvers while there are any, DNS.Remote while there are none. Ignored by other
 	// protocols. Changing it restarts the engine.
 	NoServerDNS bool `json:"no_server_dns,omitempty"`
+	// Bypass is the IPv4 networks (CIDRs, at most a /8 each) an OpenVPN profile's `route ... net_gateway` lines send around the
+	// tunnel. They go direct while this tunnel alone carries the final route (named in Final, or the default with no Pool): traffic a
+	// list sends to the tunnel by name still enters it.
+	Bypass []string `json:"bypass,omitempty"`
 }
 
 // Final is the route of everything no list matches: direct, blocked, or through
@@ -361,6 +365,7 @@ var (
 	maxName    = 64
 	maxTunnels = 5000
 	maxLists   = 1024
+	maxBypass  = 1024
 )
 
 // ValidID reports whether s is usable as a tunnel or list ID: it becomes part
@@ -596,6 +601,15 @@ func (t Tunnel) validate() error {
 	p, ok := protocols[t.Protocol]
 	if !ok {
 		return fmt.Errorf("protocol %q is not supported", t.Protocol)
+	}
+	if len(t.Bypass) > maxBypass {
+		return fmt.Errorf("bypass: at most %d networks", maxBypass)
+	}
+	for _, b := range t.Bypass {
+		p, err := netip.ParsePrefix(b)
+		if err != nil || !p.Addr().Is4() || p != p.Masked() || p.Bits() < 8 {
+			return fmt.Errorf("bypass: %q is not an IPv4 network of at most a /8", b)
+		}
 	}
 	_, err := t.options(p)
 	return err

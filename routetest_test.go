@@ -3,6 +3,7 @@
 package core
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/split-route/core/config"
@@ -95,4 +96,57 @@ func TestRouteTest(t *testing.T) {
 			t.Errorf("got %+v, %v", got, err)
 		}
 	})
+}
+
+// An address in the final route's tunnel's bypass goes direct; one outside it, a list's choice, or a pool sharing the route leave it.
+func TestRouteTestBypass(t *testing.T) {
+	dir := shortDir(t)
+	tun := func(id string, bypass ...string) config.Tunnel {
+		return config.Tunnel{ID: id, Name: id, Protocol: "trojan", Bypass: bypass,
+			Options: []byte(`{"type":"trojan","server":"a.example.com","server_port":443,"password":"x"}`)}
+	}
+	c := config.Config{Tunnels: []config.Tunnel{tun("a", "94.182.99.192/26"), tun("b")}, WorkDir: dir, Default: "a"}
+	for _, tc := range []struct {
+		name, query string
+		edit        func(*config.Config)
+		kind        string
+		action      rules.Action
+	}{
+		{"in the bypass", "94.182.99.200", func(*config.Config) {}, "bypass", rules.Direct},
+		{"outside it", "94.182.99.1", func(*config.Config) {}, "default", rules.Tunnel},
+		{"a name is not resolved", "example.com", func(*config.Config) {}, "default", rules.Tunnel},
+		{"another default", "94.182.99.200", func(c *config.Config) { c.Default = "b" }, "default", rules.Tunnel},
+		{"the tunnel named as final", "94.182.99.200", func(c *config.Config) { c.Default, c.Final = "b", config.Final{Action: rules.Tunnel, Tunnel: "a"} }, "bypass", rules.Direct},
+		{"a pool", "94.182.99.200", func(c *config.Config) { c.Pool = &config.Pool{Strategy: "round_robin", Members: []string{"a", "b"}} }, "default", rules.Tunnel},
+	} {
+		cc := c
+		tc.edit(&cc)
+		res, err := RouteTest(cc, tc.query)
+		if err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		if res.Kind != tc.kind || res.Action != tc.action || (res.Kind == "bypass" && res.Tunnel != "a") {
+			t.Errorf("%s: %+v, want %s %s", tc.name, res, tc.kind, tc.action)
+		}
+	}
+}
+
+// sing-box takes the bypass rules and starts in the bypass mode. (Switching modes is TestReloadSwitchesTheFinalRouteWithoutRestarting's.)
+func TestBypassStarts(t *testing.T) {
+	opts := []byte(`{"type":"trojan","server":"a.example.com","server_port":443,"password":"x"}`)
+	e, err := New(config.Config{
+		Tunnels: []config.Tunnel{{ID: "a", Name: "a", Protocol: "trojan", Options: opts, Bypass: []string{"94.182.99.192/26"}}, {ID: "b", Name: "b", Protocol: "trojan", Options: opts}},
+		WorkDir: shortDir(t), Default: "a",
+		Inbound: config.Inbound{Mode: "proxy", Listen: "127.0.0.1", Port: freePort(t)},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := e.Start(); err != nil {
+		t.Fatalf("sing-box refused the bypass: %v", err)
+	}
+	defer e.Stop()
+	if got := strings.TrimRight(e.modes.Mode(), "~"); got != "b:a" {
+		t.Errorf("mode = %q, want b:a", got)
+	}
 }

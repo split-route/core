@@ -1068,8 +1068,8 @@ func TestAServerAppliedBeforeItsHopIsLetInWhenTheHopArrives(t *testing.T) {
 	a, f := testApp(t)
 	a.host.setVPN(true)
 	a.host.setSelected("c")
-	a.host.connectChain("c", "C", "vless", json.RawMessage(`{"type":"vless","server":"c.example.com","server_port":443,"uuid":"b0e80a62-8a51-47f0-91f1-f0f7faf8d9d4"}`), "c", "", "", false)
-	a.host.connectChain("a", "A", "vless", json.RawMessage(`{"type":"vless","server":"a.example.com","server_port":443,"uuid":"b0e80a62-8a51-47f0-91f1-f0f7faf8d9d4"}`), "a", "b", "B", false)
+	a.host.connectChain("c", "C", "vless", json.RawMessage(`{"type":"vless","server":"c.example.com","server_port":443,"uuid":"b0e80a62-8a51-47f0-91f1-f0f7faf8d9d4"}`), "c", "", "", false, nil)
+	a.host.connectChain("a", "A", "vless", json.RawMessage(`{"type":"vless","server":"a.example.com","server_port":443,"uuid":"b0e80a62-8a51-47f0-91f1-f0f7faf8d9d4"}`), "a", "b", "B", false, nil)
 	cfg := applied(t, a, f)
 	for _, tn := range cfg.Tunnels {
 		if tn.ID == "a" {
@@ -1079,7 +1079,7 @@ func TestAServerAppliedBeforeItsHopIsLetInWhenTheHopArrives(t *testing.T) {
 	if a.host.isFailed("a") {
 		t.Fatal("waiting for a hop must not be a lasting failure")
 	}
-	a.host.connectChain("b", "B", "vless", json.RawMessage(`{"type":"vless","server":"b.example.com","server_port":443,"uuid":"b0e80a62-8a51-47f0-91f1-f0f7faf8d9d4"}`), "b", "", "", false)
+	a.host.connectChain("b", "B", "vless", json.RawMessage(`{"type":"vless","server":"b.example.com","server_port":443,"uuid":"b0e80a62-8a51-47f0-91f1-f0f7faf8d9d4"}`), "b", "", "", false, nil)
 	cfg = applied(t, a, f)
 	got := map[string]string{}
 	for _, tn := range cfg.Tunnels {

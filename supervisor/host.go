@@ -63,10 +63,11 @@ type wantedTunnel struct {
 	id, name    string
 	protocol    string // the core's protocol name
 	options     json.RawMessage
-	sig         string // fingerprint of what the options were built from; Apply skips a tunnel that still matches
-	via         string // the tunnel this one connects to its own server through (config.Tunnel.Via), "" for none
-	viaName     string // its name, for the message when it isn't available
-	noServerDNS bool   // config.Tunnel.NoServerDNS
+	sig         string   // fingerprint of what the options were built from; Apply skips a tunnel that still matches
+	via         string   // the tunnel this one connects to its own server through (config.Tunnel.Via), "" for none
+	viaName     string   // its name, for the message when it isn't available
+	noServerDNS bool     // config.Tunnel.NoServerDNS
+	bypass      []string // config.Tunnel.Bypass
 }
 
 // view is what the API shows for a tunnel.
@@ -387,6 +388,13 @@ func (h *host) setFinal(f api.FinalSpec) {
 
 // setSelected chooses the default tunnel; "" for none.
 // setPool shares the default route over p's tunnels (nil: the one default tunnel). A repeat changes nothing.
+// pooled reports whether a pool shares the default route now.
+func (h *host) pooled() bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.pool != nil
+}
+
 func (h *host) setPool(p *config.Pool) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -458,11 +466,11 @@ func (h *host) connectProtocol(id, name, protocol string, options json.RawMessag
 
 // connectSig is connectProtocol for a tunnel Apply built from a fingerprinted source.
 func (h *host) connectSig(id, name, protocol string, options json.RawMessage, sig string) {
-	h.connectChain(id, name, protocol, options, sig, "", "", false)
+	h.connectChain(id, name, protocol, options, sig, "", "", false, nil)
 }
 
 // connectChain is connectSig for a tunnel that goes through another (via, by ID, and its name for messages).
-func (h *host) connectChain(id, name, protocol string, options json.RawMessage, sig, via, viaName string, noServerDNS bool) {
+func (h *host) connectChain(id, name, protocol string, options json.RawMessage, sig, via, viaName string, noServerDNS bool, bypass []string) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	delete(h.waiting, id)
@@ -470,9 +478,9 @@ func (h *host) connectChain(id, name, protocol string, options json.RawMessage, 
 	*v = view{state: api.Connecting}
 	if i := h.wantedIndex(id); i >= 0 {
 		w := h.wanted[i]
-		w.options, w.name, w.protocol, w.sig, w.via, w.viaName, w.noServerDNS = options, name, protocol, sig, via, viaName, noServerDNS
+		w.options, w.name, w.protocol, w.sig, w.via, w.viaName, w.noServerDNS, w.bypass = options, name, protocol, sig, via, viaName, noServerDNS, bypass
 	} else {
-		h.wanted = append(h.wanted, &wantedTunnel{id: id, name: name, protocol: protocol, options: options, sig: sig, via: via, viaName: viaName, noServerDNS: noServerDNS})
+		h.wanted = append(h.wanted, &wantedTunnel{id: id, name: name, protocol: protocol, options: options, sig: sig, via: via, viaName: viaName, noServerDNS: noServerDNS, bypass: bypass})
 	}
 	h.scheduleLocked()
 }
@@ -743,7 +751,7 @@ func (h *host) buildLocked() config.Config {
 		if _, held := blocked[w.id]; held {
 			continue // waits for its hop; lists and the default route that name it are blocked below, like any tunnel that isn't connected
 		}
-		cfg.Tunnels = append(cfg.Tunnels, config.Tunnel{ID: w.id, Name: w.name, Protocol: w.protocol, Options: w.options, Via: w.via, NoServerDNS: w.noServerDNS})
+		cfg.Tunnels = append(cfg.Tunnels, config.Tunnel{ID: w.id, Name: w.name, Protocol: w.protocol, Options: w.options, Via: w.via, NoServerDNS: w.noServerDNS, Bypass: w.bypass})
 		byName[strings.ToLower(w.name)] = w.id
 	}
 	if p := h.pool; p != nil {

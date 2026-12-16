@@ -369,7 +369,13 @@ func (a *Supervisor) connect(t api.TunnelSpec, viaName string) error {
 	if err != nil {
 		return err
 	}
-	a.host.connectChain(t.ID, t.Name, t.Protocol, opts, sig, t.Via, viaName, t.NoServerDNS)
+	var bypass []string
+	if t.Protocol == api.ProtocolOpenVPN { // options took the profile, so it parses
+		if p, err := openvpn.Parse([]byte(t.Profile)); err == nil {
+			bypass = openvpn.Bypass(p)
+		}
+	}
+	a.host.connectChain(t.ID, t.Name, t.Protocol, opts, sig, t.Via, viaName, t.NoServerDNS, bypass)
 	return nil
 }
 

@@ -2,6 +2,8 @@ package openvpn
 
 import (
 	"fmt"
+	"net/netip"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -194,6 +196,12 @@ func Endpoint(p Profile, tag, user, pass, keyPass string) (map[string]any, error
 			}
 		case "auth-user-pass":
 			// credentials come from the caller
+		case "route":
+			if _, err := route(d); err != nil {
+				bad("%v", err)
+			}
+		case "route-nopull":
+			// the engine never takes the server's routes: what enters the tunnel is the app's rules' choice
 		default:
 			if !engineIgnorable[d.Name] {
 				bad("%s is not supported by the tunnel engine", d.Name)
@@ -267,10 +275,85 @@ func Endpoint(p Profile, tag, user, pass, keyPass string) (map[string]any, error
 		ep["username"], ep["password"] = user, pass
 	}
 	if len(problems) > 0 {
-		return nil, fmt.Errorf("%s", strings.Join(problems, "; "))
+		return nil, fmt.Errorf("%s", strings.Join(slices.Compact(problems), "; "))
 	}
 	ep["tls"] = tls
 	return ep, nil
+}
+
+// Bypass is what the profile's `route <network> <netmask> net_gateway` lines send around the tunnel, as CIDRs. Endpoint refuses a
+// route line this would get wrong, so read it only from a profile Endpoint took.
+func Bypass(p Profile) []string {
+	var out []string
+	for _, d := range p.Directives {
+		if d.Name != "route" {
+			continue
+		}
+		if r, err := route(d); err == nil && r.IsValid() && !slices.Contains(out, r.String()) {
+			out = append(out, r.String())
+		}
+	}
+	return out
+}
+
+// MinBypassBits is the widest route a profile may send around the tunnel: a /8. A wider one (0.0.0.0/0 above all) would turn the
+// tunnel off for most of the internet, which a profile someone else wrote must not do quietly.
+const MinBypassBits = 8
+
+// route reads `route <network> [netmask] [gateway] [metric]`. Through the tunnel (no gateway, or vpn_gateway) changes nothing: the
+// engine's tunnel is no system device, so what enters it is what the app's rules send it. net_gateway gives the CIDR to send around
+// it. remote_host (the server's own address) is ignored: the engine reaches the server outside the tunnel already. Anything else
+// (a name, a gateway's address) is refused.
+func route(d Directive) (netip.Prefix, error) {
+	if len(d.Args) < 1 {
+		return netip.Prefix{}, fmt.Errorf("route needs a network")
+	}
+	gateway := "vpn_gateway"
+	if len(d.Args) > 2 {
+		gateway = d.Args[2]
+	}
+	if d.Args[0] == "remote_host" {
+		return netip.Prefix{}, nil
+	}
+	addr, err := netip.ParseAddr(d.Args[0])
+	if err != nil || !addr.Is4() {
+		return netip.Prefix{}, fmt.Errorf("route %s: only an IPv4 address is supported", d.Args[0])
+	}
+	bits := 32
+	if len(d.Args) > 1 && d.Args[1] != "default" {
+		mask, err := netip.ParseAddr(d.Args[1])
+		if bits, err = maskBits(mask, err); err != nil {
+			return netip.Prefix{}, fmt.Errorf("route %s: netmask %s isn't valid", d.Args[0], d.Args[1])
+		}
+	}
+	switch gateway {
+	case "vpn_gateway", "default":
+		return netip.Prefix{}, nil
+	case "net_gateway":
+		if bits < MinBypassBits {
+			return netip.Prefix{}, fmt.Errorf("route %s/%d net_gateway: wider than a /%d", d.Args[0], bits, MinBypassBits)
+		}
+		return netip.PrefixFrom(addr, bits).Masked(), nil
+	}
+	return netip.Prefix{}, fmt.Errorf("route %s: gateway %s is not supported (only net_gateway and vpn_gateway)", d.Args[0], gateway)
+}
+
+// maskBits is the prefix length of a contiguous IPv4 netmask.
+func maskBits(mask netip.Addr, err error) (int, error) {
+	if err != nil || !mask.Is4() {
+		return 0, fmt.Errorf("not an IPv4 netmask")
+	}
+	b := mask.As4()
+	v := uint32(b[0])<<24 | uint32(b[1])<<16 | uint32(b[2])<<8 | uint32(b[3])
+	ones := 0
+	for v&(1<<31) != 0 {
+		ones++
+		v <<= 1
+	}
+	if v != 0 {
+		return 0, fmt.Errorf("not contiguous")
+	}
+	return ones, nil
 }
 
 // engineIgnorable are directives that change nothing here: logging and process

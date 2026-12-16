@@ -22,7 +22,8 @@ import (
 
 // RouteResult says where a connection to a name or address would go.
 type RouteResult struct {
-	// Kind is what decided: "list", "local" (the local network), "ipv6" (refused), or "default" (no list matched).
+	// Kind is what decided: "list", "local" (the local network), "ipv6" (refused), "bypass" (the final route's tunnel sends the
+	// address around itself: Tunnel names it), or "default" (no list matched).
 	Kind string
 	// List is the list's name when Kind is "list".
 	List string
@@ -87,11 +88,20 @@ func RouteTest(c config.Config, query string) (RouteResult, error) {
 		switch {
 		case r["clash_mode"] != nil:
 			// The final route is a rule that applies in one mode (Config.Mode); in any other mode it does not exist.
-			if mode, _ := r["clash_mode"].(string); strings.EqualFold(mode, c.Mode()) {
-				res.Kind = "default"
-				res.Action, res.Tunnel = outcome(r)
-				return res, nil
+			mode, _ := r["clash_mode"].(string)
+			if !strings.EqualFold(mode, c.Mode()) {
+				continue
 			}
+			if cidrs, ok := r["ip_cidr"].([]any); ok { // a tunnel's bypass (Tunnel.Bypass), in its tunnel's modes
+				if inAny(ip, cidrs) {
+					res.Kind, res.Action, res.Tunnel = "bypass", rules.Direct, bypassOwner(c)
+					return res, nil
+				}
+				continue
+			}
+			res.Kind = "default"
+			res.Action, res.Tunnel = outcome(r)
+			return res, nil
 		case r["type"] == "logical" || r["client"] != nil || isList(r["protocol"]) || (r["ip_version"] != nil && len(r) > 2):
 			// A list's rule that also looks at the traffic itself (protocol, client, IP version) can't be answered for a name.
 			if !slices.Contains(res.Notes, trafficNote) {
@@ -139,6 +149,24 @@ func RouteTest(c config.Config, query string) (RouteResult, error) {
 	res.Kind = "default"
 	res.Action, res.Tunnel = outboundAction(c, cfg.Route.Final)
 	return res, nil
+}
+
+// inAny reports whether ip is in one of cidrs. A name is never resolved here, so it is in none.
+func inAny(ip netip.Addr, cidrs []any) bool {
+	for _, c := range cidrs {
+		if p, err := netip.ParsePrefix(fmt.Sprint(c)); err == nil && ip.IsValid() && p.Contains(ip.Unmap()) {
+			return true
+		}
+	}
+	return false
+}
+
+// bypassOwner is the tunnel whose bypass applies: the final route's, or the default one.
+func bypassOwner(c config.Config) string {
+	if c.Final.Tunnel != "" {
+		return c.Final.Tunnel
+	}
+	return c.DefaultID()
 }
 
 func isList(v any) bool { _, ok := v.([]any); return ok } // the engine's own rules name one protocol as text; a list's name several
