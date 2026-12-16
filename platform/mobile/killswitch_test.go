@@ -65,10 +65,10 @@ func TestHoleRoutesWithLANLeaveOnlyTheLocalNetworks(t *testing.T) {
 
 type ksPlatform struct {
 	fakePlatform
-	on         bool
-	v4, v6     string
-	calls, err int
-	fail       error
+	on     bool
+	v4, v6 string
+	calls  int
+	fail   error
 }
 
 func (p *ksPlatform) SetKillSwitch(on bool, v4, v6 string) error {

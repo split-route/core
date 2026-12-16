@@ -227,27 +227,21 @@ func (a *Supervisor) lookupVia(ctx context.Context, id string) (api.ExitInfo, er
 	}
 	// The services are tried in turn from a random one, so no one of them sees every lookup (and its rate limit); the last resort
 	// is Cloudflare's trace, which names no network.
-	last := errors.New("no service answered")
 	start := rand.IntN(len(exitServices))
 	for i := range exitServices {
 		body, err := get(exitServices[(start+i)%len(exitServices)])
 		if err != nil {
-			last = err
 			continue
 		}
-		x, err := parseExit(body)
-		if err != nil || x.Country == "" {
-			last = errors.New("the answer has no country")
-			continue
+		if x, err := parseExit(body); err == nil && x.Country != "" {
+			return api.ExitInfo{IP: x.IP, Country: x.Country, Provider: x.Provider}, nil
 		}
-		return api.ExitInfo{IP: x.IP, Country: x.Country, Provider: x.Provider}, nil
 	}
-	if body, err := get(exitsTraceURL); err == nil {
-		return parseTrace(body)
-	} else {
-		last = err
+	body, err := get(exitsTraceURL)
+	if err != nil {
+		return api.ExitInfo{}, err
 	}
-	return api.ExitInfo{}, last
+	return parseTrace(body)
 }
 
 // exitServices answer, for the address a request comes from, JSON with the address, a country and often the network (parseExit).

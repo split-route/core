@@ -30,12 +30,11 @@ type exitCtl struct {
 	host exitHost
 	now  func() time.Time
 
-	mu      sync.Mutex
-	tunnel  string // the tunnel the result and the next lookup are for
-	res     *api.ExitStatus
-	dueAt   time.Time
-	fails   int
-	running bool
+	mu     sync.Mutex
+	tunnel string // the tunnel the result and the next lookup are for
+	res    *api.ExitStatus
+	dueAt  time.Time
+	fails  int
 }
 
 func newExitCtl(h exitHost) *exitCtl { return &exitCtl{host: h, now: time.Now} }

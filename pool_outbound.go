@@ -82,7 +82,7 @@ func key(ctx context.Context, d M.Socksaddr) string {
 	if md := adapter.ContextFrom(ctx); md != nil {
 		domain = md.Domain
 	}
-	if domain == "" && d.IsFqdn() {
+	if domain == "" && d.IsDomain() {
 		domain = d.Fqdn
 	}
 	return pool.KeyOf(domain, d.Addr.String())

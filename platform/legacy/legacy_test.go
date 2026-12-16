@@ -23,9 +23,8 @@ func newInstall(t *testing.T) *Install {
 }
 
 type recorder struct {
-	mu   sync.Mutex
-	ran  []string
-	fail map[string]bool
+	mu  sync.Mutex
+	ran []string
 }
 
 func (r *recorder) run(name string, args []string, stdin string) error {
@@ -70,7 +69,6 @@ func TestCleanupLegacy(t *testing.T) {
 		if err := c.Start(); err != nil {
 			t.Fatal(err)
 		}
-		c := c
 		t.Cleanup(func() { c.Process.Kill(); c.Wait() })
 	}
 	if err := os.MkdirAll(a.RunDir, 0o700); err != nil {

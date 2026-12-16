@@ -35,15 +35,6 @@ func baseConfig(t *testing.T) config.Config {
 	}
 }
 
-func parse(t *testing.T, b []byte) map[string]any {
-	t.Helper()
-	var m map[string]any
-	if err := json.Unmarshal(b, &m); err != nil {
-		t.Fatal(err)
-	}
-	return m
-}
-
 func tj(id, proto, via, opts string) config.Tunnel {
 	return config.Tunnel{ID: id, Name: id, Protocol: proto, Via: via, Options: []byte(opts)}
 }

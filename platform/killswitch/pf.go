@@ -34,9 +34,6 @@ const (
 	markerName = "killswitch"
 )
 
-// pfRunner runs pfctl with stdin and returns its combined output.
-type pfRunner func(args []string, stdin string) (string, error)
-
 func runPF(args []string, stdin string) (string, error) {
 	c := exec.Command(pfctlPath, args...)
 	c.Stdin = strings.NewReader(stdin)
