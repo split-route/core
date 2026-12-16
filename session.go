@@ -48,7 +48,7 @@ func (s openVPNSession) answer(id string, r status.ChallengeResponse) error {
 
 // convertOpenVPN is an OpenVPN endpoint's status as the tunnel's.
 func convertOpenVPN(id string, s adapter.OpenVPNStatus) status.TunnelStatus {
-	st := status.TunnelStatus{ID: id, Error: s.Error}
+	st := status.TunnelStatus{ID: id, Error: refuseWording(s.Error)}
 	switch s.State {
 	case adapter.OpenVPNStateConnected:
 		st.State = status.StateConnected

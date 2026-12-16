@@ -103,3 +103,11 @@ func TestConvertOpenConnect(t *testing.T) {
 
 // sing-box reads a field's name without regard to case, so a check that compares keys exactly would let "CSD" (which runs a
 // program as root) or "Wrapper_Path" through. Every deny check folds case the way sing-box does.
+
+// OpenVPN's terminal "authentication failed" is a refused sign-in, so the app asks for a new one instead of showing the error.
+func TestOpenVPNAuthFailedIsRefused(t *testing.T) {
+	st := convertOpenVPN("t1", adapter.OpenVPNStatus{State: adapter.OpenVPNStateError, Error: "authentication failed: terminal (auth-retry none)"})
+	if st.State != status.StateFailed || !strings.HasPrefix(st.Error, refusedPrefix) {
+		t.Fatalf("got %q %q", st.State, st.Error)
+	}
+}
