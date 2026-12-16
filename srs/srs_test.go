@@ -209,3 +209,41 @@ func TestRuleSpecRouteLevelFields(t *testing.T) {
 		t.Errorf("the file's rule must not carry the invert of a rule the route negates: %+v %v", hr, err)
 	}
 }
+
+// A rule's rule-sets are one field: a connection any of them matches, joined with the other fields by the rule's mode.
+func TestRuleSetsAreOneFieldOfTheRule(t *testing.T) {
+	set := func(suffix string) []byte {
+		var buf bytes.Buffer
+		r := []option.HeadlessRule{{Type: C.RuleTypeDefault, DefaultOptions: option.DefaultHeadlessRule{DomainSuffix: []string{suffix}}}}
+		if err := srs.Write(&buf, option.PlainRuleSet{Rules: r}, C.RuleSetVersionCurrent); err != nil {
+			t.Fatal(err)
+		}
+		return buf.Bytes()
+	}
+	sets := [][]byte{set("a.example"), set("b.example")}
+	for name, tc := range map[string]struct {
+		spec config.RuleSpec
+		c    adapter.InboundContext
+		want bool
+	}{
+		"the first set":            {config.RuleSpec{RuleSets: sets}, conn("x.a.example", 80, "tcp", ""), true},
+		"the second set":           {config.RuleSpec{RuleSets: sets}, conn("x.b.example", 80, "tcp", ""), true},
+		"neither":                  {config.RuleSpec{RuleSets: sets}, conn("x.c.example", 80, "tcp", ""), false},
+		"or: the port alone":       {config.RuleSpec{RuleSets: sets, Port: []uint16{8443}}, conn("x.c.example", 8443, "tcp", ""), true},
+		"and: a set and the port":  {config.RuleSpec{Mode: "and", RuleSets: sets, Port: []uint16{8443}}, conn("x.b.example", 8443, "tcp", ""), true},
+		"and: a set, not the port": {config.RuleSpec{Mode: "and", RuleSets: sets, Port: []uint16{8443}}, conn("x.b.example", 80, "tcp", ""), false},
+		"invert: one set":          {config.RuleSpec{Invert: true, RuleSets: sets[:1]}, conn("x.a.example", 80, "tcp", ""), false},
+		"invert: both sets, other": {config.RuleSpec{Invert: true, RuleSets: sets}, conn("x.c.example", 80, "tcp", ""), true},
+	} {
+		data, err := CompileRules(tc.spec)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if got := matcher(t, data)(tc.c); got != tc.want {
+			t.Errorf("%s: matched = %v, want %v", name, got, tc.want)
+		}
+	}
+	if _, err := CompileRules(config.RuleSpec{RuleSets: [][]byte{[]byte("not a rule-set")}}); err == nil {
+		t.Error("a rule-set that can't be read was accepted")
+	}
+}

@@ -154,7 +154,3 @@ type backend struct{ *supervisor.Supervisor }
 func (backend) Restart() error {
 	return errors.New("the engine runs inside the app: there is no service to restart")
 }
-
-func (backend) LegacyExport() (api.LegacyState, error) {
-	return api.LegacyState{}, errors.New("there is no earlier install on this system")
-}

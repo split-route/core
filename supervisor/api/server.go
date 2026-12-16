@@ -140,14 +140,6 @@ func (s *supervisorServer) Restart(context.Context, *pb.RestartRequest) (*pb.Res
 	return &pb.RestartResponse{}, nil
 }
 
-func (s *supervisorServer) LegacyExport(context.Context, *pb.LegacyExportRequest) (*pb.LegacyState, error) {
-	l, err := s.b.LegacyExport()
-	if err != nil {
-		return nil, fail(codes.FailedPrecondition, err)
-	}
-	return legacyToPB(l), nil
-}
-
 type toolsServer struct {
 	pb.UnimplementedToolsServer
 	b Backend

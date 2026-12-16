@@ -3,6 +3,7 @@ package config
 import (
 	"errors"
 	"fmt"
+	"net/netip"
 	"regexp"
 	"slices"
 	"strconv"
@@ -44,6 +45,10 @@ type RuleSpec struct {
 	Protocol  []string `json:"protocol,omitempty"`
 	Client    []string `json:"client,omitempty"`
 	IPVersion int      `json:"ip_version,omitempty"`
+
+	// RuleSets are rule-sets as people share them (a binary .srs or sing-box's JSON source), the files behind the rule's URLs: they
+	// are one field, which a connection any of them matches matches, joined with the others by Mode like any field.
+	RuleSets [][]byte `json:"rule_sets,omitempty"`
 }
 
 // Sniffed protocols and clients sing-box names (constant/protocol.go).
@@ -86,7 +91,7 @@ func (s RuleSpec) RouteMatch() *RouteMatch {
 // HasSet is whether any field goes into the rule-set file (everything but the route-level fields).
 func (s RuleSpec) HasSet() bool {
 	return len(s.Domain)+len(s.DomainSuffix)+len(s.DomainKeyword)+len(s.DomainRegex)+len(s.IPCIDR)+len(s.Port)+len(s.PortRange)+
-		len(s.ProcessName)+len(s.ProcessPath)+len(s.ProcessPathRegex)+len(s.Applications)+len(s.Network) > 0
+		len(s.ProcessName)+len(s.ProcessPath)+len(s.ProcessPathRegex)+len(s.Applications)+len(s.Network)+len(s.RuleSets) > 0
 }
 
 // MaxRuleValues bounds the values of one rule, like an import's entry limit.
@@ -132,6 +137,11 @@ func (s RuleSpec) Validate() error {
 			}
 		}
 	}
+	for i, b := range s.RuleSets {
+		if len(b) == 0 || len(b) > MaxRuleSetBytes {
+			return fmt.Errorf("rule-set %d: empty, or larger than %d MB", i+1, MaxRuleSetBytes>>20)
+		}
+	}
 	if n > MaxRuleValues {
 		return fmt.Errorf("%d values; the limit is %d", n, MaxRuleValues)
 	}
@@ -142,6 +152,23 @@ type specField struct {
 	name   string
 	values []string
 	check  func(string) error
+}
+
+// ruleCIDR reads a rule's address or range (a lone address is its /32 or /128). Unlike a list entry, any range is fine: a rule only
+// decides where a connection goes, so a private or special range (Bypass LAN is made of them) or a broad one is the person's choice,
+// not a route that could take the machine off its own network. Only /0 is refused, like a regex that matches every name.
+func ruleCIDR(v string) (netip.Prefix, error) {
+	v = strings.TrimSpace(v)
+	if p, err := netip.ParsePrefix(v); err == nil {
+		if p.Bits() == 0 {
+			return netip.Prefix{}, fmt.Errorf("%q matches every address: that is what the final route is for", v)
+		}
+		return p.Masked(), nil
+	}
+	if a, err := netip.ParseAddr(v); err == nil && a.Zone() == "" {
+		return netip.PrefixFrom(a, a.BitLen()), nil
+	}
+	return netip.Prefix{}, fmt.Errorf("%q is not an address or an address range", v)
 }
 
 // entry checks a value as the list-entry parser would, for the kind that `prefix` names.
@@ -168,7 +195,7 @@ func (s RuleSpec) fields() []specField {
 		{"domain_suffix", s.DomainSuffix, entry("", rules.DomainSuffix)},
 		{"domain_keyword", s.DomainKeyword, entry("keyword:", rules.Keyword)},
 		{"domain_regex", s.DomainRegex, entry("regexp:", rules.Regex)},
-		{"ip_cidr", s.IPCIDR, entry("", rules.CIDR)},
+		{"ip_cidr", s.IPCIDR, func(v string) error { _, err := ruleCIDR(v); return err }},
 		{"port", ports, func(v string) error {
 			if p, err := strconv.ParseUint(v, 10, 16); err != nil || p == 0 {
 				return fmt.Errorf("%q is not a port from 1 to 65535", v)
@@ -262,7 +289,12 @@ func (s RuleSpec) Normalized() RuleSpec {
 	n.DomainSuffix = lowered(s.DomainSuffix)
 	n.DomainKeyword = lowered(s.DomainKeyword)
 	n.DomainRegex = trimmed(s.DomainRegex)
-	n.IPCIDR = trimmed(s.IPCIDR)
+	n.IPCIDR = make([]string, 0, len(s.IPCIDR))
+	for _, v := range s.IPCIDR {
+		if p, err := ruleCIDR(v); err == nil {
+			n.IPCIDR = append(n.IPCIDR, p.String())
+		}
+	}
 	n.PortRange = trimmed(s.PortRange)
 	n.ProcessName = trimmed(s.ProcessName)
 	n.ProcessPath = trimmed(s.ProcessPath)

@@ -111,6 +111,8 @@ type host struct {
 	blockQUIC bool              // refuse QUIC no list matched
 	blockSTUN bool              // refuse STUN
 	blockIPv6 bool              // refuse IPv6
+	exclude   []string          // Android applications the tun leaves out (config.Config.ExcludeApps)
+	ordered   bool              // lists apply in their order and route the LAN (config.Config.Ordered)
 	stats     bool              // count the bytes the engine carries (config.Config.Stats); a tracker is only attached as the engine starts
 	vpnSince  time.Time         // when the VPN switch was turned on; zero while it is off
 	tlsPrint  string            // config.Config.TLSFingerprint
@@ -337,6 +339,17 @@ func (h *host) setBlockIPv6(on bool) {
 		return
 	}
 	h.blockIPv6 = on
+	h.scheduleLocked()
+}
+
+// setExcludeApps sets the Android applications the tun leaves out; a change restarts the engine (the VPN is set up anew).
+func (h *host) setExcludeApps(apps []string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if slices.Equal(h.exclude, apps) {
+		return
+	}
+	h.exclude = slices.Clone(apps)
 	h.scheduleLocked()
 }
 

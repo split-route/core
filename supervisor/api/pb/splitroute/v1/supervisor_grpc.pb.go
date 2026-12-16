@@ -39,7 +39,6 @@ const (
 	Supervisor_ExitIp_FullMethodName          = "/splitroute.v1.Supervisor/ExitIp"
 	Supervisor_RunLatency_FullMethodName      = "/splitroute.v1.Supervisor/RunLatency"
 	Supervisor_Restart_FullMethodName         = "/splitroute.v1.Supervisor/Restart"
-	Supervisor_LegacyExport_FullMethodName    = "/splitroute.v1.Supervisor/LegacyExport"
 	Supervisor_Watch_FullMethodName           = "/splitroute.v1.Supervisor/Watch"
 	Supervisor_TestStream_FullMethodName      = "/splitroute.v1.Supervisor/TestStream"
 )
@@ -61,7 +60,6 @@ type SupervisorClient interface {
 	RunLatency(ctx context.Context, in *RunLatencyRequest, opts ...grpc.CallOption) (*RunLatencyResponse, error)
 	// Restart makes the service exit so its supervisor (launchd, systemd) starts the updated binary.
 	Restart(ctx context.Context, in *RestartRequest, opts ...grpc.CallOption) (*RestartResponse, error)
-	LegacyExport(ctx context.Context, in *LegacyExportRequest, opts ...grpc.CallOption) (*LegacyState, error)
 	// Watch (API rev 34) is the service's events: the whole status first, then again after every change, the per-second speeds while
 	// recording, and a heartbeat every few seconds. It ends when the service restarts or the client falls behind; the client
 	// subscribes again and gets the whole status again, so nothing is replayed. The unary calls stay: Status is always the truth.
@@ -189,16 +187,6 @@ func (c *supervisorClient) Restart(ctx context.Context, in *RestartRequest, opts
 	return out, nil
 }
 
-func (c *supervisorClient) LegacyExport(ctx context.Context, in *LegacyExportRequest, opts ...grpc.CallOption) (*LegacyState, error) {
-	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
-	out := new(LegacyState)
-	err := c.cc.Invoke(ctx, Supervisor_LegacyExport_FullMethodName, in, out, cOpts...)
-	if err != nil {
-		return nil, err
-	}
-	return out, nil
-}
-
 func (c *supervisorClient) Watch(ctx context.Context, in *WatchRequest, opts ...grpc.CallOption) (grpc.ServerStreamingClient[WatchEvent], error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	stream, err := c.cc.NewStream(ctx, &Supervisor_ServiceDesc.Streams[0], Supervisor_Watch_FullMethodName, cOpts...)
@@ -254,7 +242,6 @@ type SupervisorServer interface {
 	RunLatency(context.Context, *RunLatencyRequest) (*RunLatencyResponse, error)
 	// Restart makes the service exit so its supervisor (launchd, systemd) starts the updated binary.
 	Restart(context.Context, *RestartRequest) (*RestartResponse, error)
-	LegacyExport(context.Context, *LegacyExportRequest) (*LegacyState, error)
 	// Watch (API rev 34) is the service's events: the whole status first, then again after every change, the per-second speeds while
 	// recording, and a heartbeat every few seconds. It ends when the service restarts or the client falls behind; the client
 	// subscribes again and gets the whole status again, so nothing is replayed. The unary calls stay: Status is always the truth.
@@ -304,9 +291,6 @@ func (UnimplementedSupervisorServer) RunLatency(context.Context, *RunLatencyRequ
 }
 func (UnimplementedSupervisorServer) Restart(context.Context, *RestartRequest) (*RestartResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method Restart not implemented")
-}
-func (UnimplementedSupervisorServer) LegacyExport(context.Context, *LegacyExportRequest) (*LegacyState, error) {
-	return nil, status.Errorf(codes.Unimplemented, "method LegacyExport not implemented")
 }
 func (UnimplementedSupervisorServer) Watch(*WatchRequest, grpc.ServerStreamingServer[WatchEvent]) error {
 	return status.Errorf(codes.Unimplemented, "method Watch not implemented")
@@ -533,24 +517,6 @@ func _Supervisor_Restart_Handler(srv interface{}, ctx context.Context, dec func(
 	return interceptor(ctx, in, info, handler)
 }
 
-func _Supervisor_LegacyExport_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
-	in := new(LegacyExportRequest)
-	if err := dec(in); err != nil {
-		return nil, err
-	}
-	if interceptor == nil {
-		return srv.(SupervisorServer).LegacyExport(ctx, in)
-	}
-	info := &grpc.UnaryServerInfo{
-		Server:     srv,
-		FullMethod: Supervisor_LegacyExport_FullMethodName,
-	}
-	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
-		return srv.(SupervisorServer).LegacyExport(ctx, req.(*LegacyExportRequest))
-	}
-	return interceptor(ctx, in, info, handler)
-}
-
 func _Supervisor_Watch_Handler(srv interface{}, stream grpc.ServerStream) error {
 	m := new(WatchRequest)
 	if err := stream.RecvMsg(m); err != nil {
@@ -623,10 +589,6 @@ var Supervisor_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "Restart",
 			Handler:    _Supervisor_Restart_Handler,
-		},
-		{
-			MethodName: "LegacyExport",
-			Handler:    _Supervisor_LegacyExport_Handler,
 		},
 	},
 	Streams: []grpc.StreamDesc{

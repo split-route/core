@@ -100,6 +100,13 @@ type Snapshot struct {
 	KillSwitchLAN bool         `json:"kill_switch_lan,omitempty"`
 	Tunnels       []TunnelSpec `json:"tunnels"`
 	Lists         []ListSpec   `json:"lists"`
+	// Ordered applies Lists in their order, the first that matches deciding, and keeps no rule of its own for the local network: a
+	// list sends it where the person wants (config.Config.Ordered). Unset: block lists, then direct, then tunnel ones, after the LAN
+	// kept direct. API rev 38.
+	Ordered bool `json:"ordered,omitempty"`
+	// ExcludeApps are Android applications (package names) the VPN leaves out: their traffic never enters the tun. Other systems
+	// ignore it. API rev 39.
+	ExcludeApps []string `json:"exclude_apps,omitempty"`
 }
 
 // FinalSpec is the route of everything no list matches. Tunnel is a tunnel's name (case-insensitive), like a list's.
@@ -422,7 +429,7 @@ type ListCount struct {
 
 // APIRevision is bumped when the app needs something of the service that an older one would silently ignore (a new
 // snapshot field, say). The app compares it with the one it needs and says the service must be restarted.
-const APIRevision = 37 // 37: dns.fallback and dns.direct (lists of resolvers asked in turn: more for the tunnels, and the ones for direct names, whose default is the system's own, asked from the physical interface so the kill switch lets them pass; an older service has one resolver for the tunnels and asks mDNSResponder for direct names); 36: proxy servers' names are asked of public resolvers in turn (UDP, TCP, then DoH and DoT with a fragmented handshake), skipping block-page answers, and bootstrap is gone; 35: Watch also carries auto select's own test results (auto_test), each as it is ready; 34: Watch (status, speeds and a heartbeat pushed to the app) and TestStream (a test's results as they are ready; an older service leaves the app to poll and to wait for Test); 33: auto select's per-connection strategies (round_robin, sticky) and AutoStatus.pooled; 32: latency (the service measures the default tunnel every ten minutes and on a change; an older service leaves the app to measure); 31: auto (the service tests the members and moves the default route; an older service keeps the selected tunnel); 30: tls_fragment and tls_record_fragment (an older service ignores them and sends the handshake whole); 29: proxy (a local SOCKS and HTTP proxy in place of the tun; an older service ignores it and runs the tun); 28: dns.port and dns.path, and dns.server may be a name (an older service accepts only an address on the protocol's own port); 27: dns.fake_ip and dns.fake_ip_range (fake addresses for names that resolve through a tunnel, off by default; an older service has none); 26: an OpenVPN tunnel asks the DNS resolvers its server pushes unless tunnels[].no_server_dns (an older service always uses the dns setting); 25: a tunnel can go through another (tunnels[].via) and a server's options can hold a shadowtls object (an older service would connect directly or refuse the key: the app sends neither to one); 24: dns (type and server of the tunnels' resolver) and tun (stack and MTU) in the snapshot (an older service ignores them); 23: rules can match the sniffed protocol, client and IP version (rules.protocol, client, ip_version: an older service would drop them and match everything else); 22: OpenConnect tunnels (options plus a sign-in in the spec, sent beside them and kept in memory); 21: more protocols (hysteria, socks, http, ssh, snell, WireGuard, and WireGuard files in parse_links), tcp_multi_path allowed; 20: stats has the current connection's totals (session); 19: stats can return the per-second speeds (since_speed); 18: stats is the traffic log by 5-minute bucket (since_bucket), not running counters; 17: stats and connected_since; 16: server_country (the country of each server, offline); 15: route_test and exit_ip, block IPv6; 14: block STUN and a default TLS fingerprint; 13: test methods (tcp, icmp, connect with a URL and a timeout); 12: rules and rule-set lists (check_rules, check_ruleset); 11: keyword, regexp, port, app and process list entries; 10: automatic bootstrap resolver; 9: block QUIC; 8: .srs lists (parse_entries data); 7: key password for an encrypted OpenVPN key; 6: final route; 5: bootstrap resolver; 4: kill switch (3: OpenVPN tunnels are tested by address)
+const APIRevision = 39 // 39: exclude_apps (Android applications the VPN leaves out; an older service puts them in the VPN); 38: ordered (lists apply in the order sent and the LAN is theirs to route; an older service applies block, direct, then tunnel lists and keeps the LAN direct); 37: dns.fallback and dns.direct (lists of resolvers asked in turn: more for the tunnels, and the ones for direct names, whose default is the system's own, asked from the physical interface so the kill switch lets them pass; an older service has one resolver for the tunnels and asks mDNSResponder for direct names); 36: proxy servers' names are asked of public resolvers in turn (UDP, TCP, then DoH and DoT with a fragmented handshake), skipping block-page answers, and bootstrap is gone; 35: Watch also carries auto select's own test results (auto_test), each as it is ready; 34: Watch (status, speeds and a heartbeat pushed to the app) and TestStream (a test's results as they are ready; an older service leaves the app to poll and to wait for Test); 33: auto select's per-connection strategies (round_robin, sticky) and AutoStatus.pooled; 32: latency (the service measures the default tunnel every ten minutes and on a change; an older service leaves the app to measure); 31: auto (the service tests the members and moves the default route; an older service keeps the selected tunnel); 30: tls_fragment and tls_record_fragment (an older service ignores them and sends the handshake whole); 29: proxy (a local SOCKS and HTTP proxy in place of the tun; an older service ignores it and runs the tun); 28: dns.port and dns.path, and dns.server may be a name (an older service accepts only an address on the protocol's own port); 27: dns.fake_ip and dns.fake_ip_range (fake addresses for names that resolve through a tunnel, off by default; an older service has none); 26: an OpenVPN tunnel asks the DNS resolvers its server pushes unless tunnels[].no_server_dns (an older service always uses the dns setting); 25: a tunnel can go through another (tunnels[].via) and a server's options can hold a shadowtls object (an older service would connect directly or refuse the key: the app sends neither to one); 24: dns (type and server of the tunnels' resolver) and tun (stack and MTU) in the snapshot (an older service ignores them); 23: rules can match the sniffed protocol, client and IP version (rules.protocol, client, ip_version: an older service would drop them and match everything else); 22: OpenConnect tunnels (options plus a sign-in in the spec, sent beside them and kept in memory); 21: more protocols (hysteria, socks, http, ssh, snell, WireGuard, and WireGuard files in parse_links), tcp_multi_path allowed; 20: stats has the current connection's totals (session); 19: stats can return the per-second speeds (since_speed); 18: stats is the traffic log by 5-minute bucket (since_bucket), not running counters; 17: stats and connected_since; 16: server_country (the country of each server, offline); 15: route_test and exit_ip, block IPv6; 14: block STUN and a default TLS fingerprint; 13: test methods (tcp, icmp, connect with a URL and a timeout); 12: rules and rule-set lists (check_rules, check_ruleset); 11: keyword, regexp, port, app and process list entries; 10: automatic bootstrap resolver; 9: block QUIC; 8: .srs lists (parse_entries data); 7: key password for an encrypted OpenVPN key; 6: final route; 5: bootstrap resolver; 4: kill switch (3: OpenVPN tunnels are tested by address)
 
 // Status is what the control socket returns for `status`.
 type Status struct {
@@ -791,25 +798,4 @@ type Usage struct {
 	Download int64 `json:"download"`
 	Total    int64 `json:"total,omitempty"`
 	Expire   int64 `json:"expire,omitempty"` // unix seconds
-}
-
-// LegacyState is what versions before 0.3 kept in root-only files: the app now
-// owns them, and reads them once with "legacy_export". Keys are the old numeric
-// row IDs.
-type LegacyState struct {
-	Tunnels       map[string]LegacyTunnel `json:"tunnels"`
-	Subscriptions map[string]LegacySub    `json:"subscriptions"`
-}
-
-// LegacyTunnel is a stored tunnel's file as it was on disk (the app checks its hash): Profile for OpenVPN,
-// Options (the options JSON, as text) otherwise.
-type LegacyTunnel struct {
-	Profile string `json:"profile,omitempty"`
-	Options string `json:"options,omitempty"`
-}
-
-// LegacySub is a subscription's address (it carries the user's token) and the usage the provider reported.
-type LegacySub struct {
-	URL   string `json:"url"`
-	Usage *Usage `json:"usage,omitempty"`
 }

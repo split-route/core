@@ -166,10 +166,10 @@ func (h *host) rename(id, name string) {
 }
 
 // setLists replaces the lists the engine applies.
-func (h *host) setLists(ls []hostList) {
+func (h *host) setLists(ls []hostList, ordered bool) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	h.lists = slices.Clone(ls)
+	h.lists, h.ordered = slices.Clone(ls), ordered
 	h.scheduleLocked()
 }
 

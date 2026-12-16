@@ -102,6 +102,13 @@ func RouteTest(c config.Config, query string) (RouteResult, error) {
 			res.Kind = "default"
 			res.Action, res.Tunnel = outcome(r)
 			return res, nil
+		case r["ip_is_private"] == true:
+			// The LAN kept direct (an unordered snapshot), or only its IPv6 while IPv6 is refused (an ordered one).
+			v6only := r["ip_version"] == float64(6)
+			if ip.IsValid() && (ip.IsPrivate() || ip.IsLoopback() || ip.IsLinkLocalUnicast()) && (!v6only || (ip.Is6() && !ip.Is4In6())) {
+				res.Kind, res.Action = "local", rules.Direct
+				return res, nil
+			}
 		case r["type"] == "logical" || r["client"] != nil || isList(r["protocol"]) || (r["ip_version"] != nil && len(r) > 2):
 			// A list's rule that also looks at the traffic itself (protocol, client, IP version) can't be answered for a name.
 			if !slices.Contains(res.Notes, trafficNote) {
@@ -110,11 +117,6 @@ func RouteTest(c config.Config, query string) (RouteResult, error) {
 			continue
 		case r["action"] == "sniff" || r["action"] == "hijack-dns" || r["protocol"] != nil:
 			continue // needs a real connection to read the protocol
-		case r["ip_is_private"] == true:
-			if ip.IsValid() && (ip.IsPrivate() || ip.IsLoopback() || ip.IsLinkLocalUnicast()) {
-				res.Kind, res.Action = "local", rules.Direct
-				return res, nil
-			}
 		case r["ip_version"] == float64(6):
 			if ip.IsValid() && ip.Is6() && !ip.Is4In6() {
 				res.Kind, res.Action = "ipv6", rules.Block

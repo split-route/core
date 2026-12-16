@@ -54,7 +54,7 @@ func TestHostLive(t *testing.T) {
 	if _, err := ruleset.Write(ruleset.Dir(dir), "l-direct", rules.Direct, rules.Entries{Suffixes: []string{"example.com"}}); err != nil {
 		t.Fatal(err)
 	}
-	h.setLists([]hostList{{ID: "l-direct", Name: "Direct", Action: rules.Direct}})
+	h.setLists([]hostList{{ID: "l-direct", Name: "Direct", Action: rules.Direct}}, false)
 	h.connect("t1", "Lab", options)
 
 	var v view

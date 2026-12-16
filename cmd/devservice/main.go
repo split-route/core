@@ -102,9 +102,6 @@ func (noNetwork) Ping(context.Context, netip.Addr, int) (time.Duration, error) {
 type app struct{ *supervisor.Supervisor }
 
 func (app) Restart() error { return nil }
-func (app) LegacyExport() (api.LegacyState, error) {
-	return api.LegacyState{Tunnels: map[string]api.LegacyTunnel{}, Subscriptions: map[string]api.LegacySub{}}, nil
-}
 
 func main() {
 	sock := flag.String("socket", "", "the unix socket to serve on (required)")

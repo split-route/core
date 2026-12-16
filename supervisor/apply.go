@@ -134,6 +134,7 @@ func (a *Supervisor) Apply(s api.Snapshot) error {
 	a.host.setBlockQUIC(s.BlockQUIC && s.ListsOn)
 	a.host.setBlockSTUN(s.BlockSTUN) // privacy, not routing: it applies with the lists off too
 	a.host.setBlockIPv6(s.BlockIPv6)
+	a.host.setExcludeApps(s.ExcludeApps)
 	a.host.setStats(s.Stats)
 	a.host.setTLSFingerprint(s.TLSFingerprint)
 	a.host.setTLSFragment(s.TLSFragment, s.TLSRecordFragment)
@@ -169,9 +170,10 @@ func (a *Supervisor) Apply(s api.Snapshot) error {
 // A list that can't be read is an error and changes nothing.
 func (a *Supervisor) applyLists(s api.Snapshot) error {
 	b, _ := json.Marshal(struct {
-		On    bool
-		Lists []api.ListSpec
-	}{s.ListsOn, s.Lists})
+		On      bool
+		Ordered bool
+		Lists   []api.ListSpec
+	}{s.ListsOn, s.Ordered, s.Lists})
 	sum := sha256.Sum256(b)
 	sig := hex.EncodeToString(sum[:])
 	if sig == a.listsSig {
@@ -256,7 +258,7 @@ func (a *Supervisor) applyLists(s api.Snapshot) error {
 	a.mu.Lock()
 	a.counts, a.listWarn = counts, warn
 	a.mu.Unlock()
-	a.host.setLists(hl)
+	a.host.setLists(hl, s.Ordered)
 	a.listsSig = sig
 	return nil
 }

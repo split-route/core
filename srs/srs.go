@@ -34,6 +34,21 @@ func headless(s config.RuleSpec) ([]option.HeadlessRule, error) {
 	add := func(d option.DefaultHeadlessRule) {
 		subs = append(subs, option.HeadlessRule{Type: C.RuleTypeDefault, DefaultOptions: d})
 	}
+	// The rule-sets first, as one field: every rule of every one of them, any of which matching.
+	var sets []option.HeadlessRule
+	for i, b := range s.RuleSets {
+		rs, err := plainRules(b)
+		if err != nil {
+			return nil, fmt.Errorf("rule-set %d: %w", i+1, err)
+		}
+		sets = append(sets, rs...)
+	}
+	switch {
+	case len(sets) == 1:
+		subs = append(subs, sets[0])
+	case len(sets) > 1:
+		subs = append(subs, option.HeadlessRule{Type: C.RuleTypeLogical, LogicalOptions: option.LogicalHeadlessRule{Mode: C.LogicalTypeOr, Rules: sets}})
+	}
 	// The order is the order the fields have always been compiled in.
 	if len(n.Domain) > 0 {
 		add(option.DefaultHeadlessRule{Domain: n.Domain})
@@ -75,7 +90,7 @@ func headless(s config.RuleSpec) ([]option.HeadlessRule, error) {
 	switch {
 	case len(subs) == 1 && !s.Invert:
 		return subs, nil
-	case len(subs) == 1:
+	case len(subs) == 1 && subs[0].Type == C.RuleTypeDefault:
 		subs[0].DefaultOptions.Invert = true
 		return subs, nil
 	case mode == "or" && !s.Invert:
@@ -125,36 +140,44 @@ func IsRuleSetBinary(data []byte) bool { return bytes.HasPrefix(data, singsrs.Ma
 // can run it, and returns it as the binary file the engine reads. A binary one is returned as it came: nothing in it
 // is changed, so everything sing-box supports in a rule-set is supported here, and the number of rules.
 func NormalizeRuleSet(data []byte) (srsData []byte, nRules int, err error) {
+	rs, err := plainRules(data)
+	if err != nil {
+		return nil, 0, err
+	}
+	if IsRuleSetBinary(data) {
+		srsData = data
+		err = checkRules(rs)
+	} else {
+		srsData, err = writeRuleSet(rs)
+	}
+	if err != nil {
+		return nil, 0, err
+	}
+	return srsData, len(rs), nil
+}
+
+// plainRules reads a rule-set as people share them, a binary .srs or sing-box's JSON source, into its rules; one with none is refused.
+func plainRules(data []byte) ([]option.HeadlessRule, error) {
 	if len(data) > config.MaxRuleSetBytes {
-		return nil, 0, fmt.Errorf("the rule-set is larger than %d MB", config.MaxRuleSetBytes>>20)
+		return nil, fmt.Errorf("the rule-set is larger than %d MB", config.MaxRuleSetBytes>>20)
 	}
 	var compat option.PlainRuleSetCompat
+	var err error
 	if IsRuleSetBinary(data) {
-		compat, err = singsrs.Read(bytes.NewReader(data), true)
-		if err != nil {
-			return nil, 0, fmt.Errorf("rule-set: %w", err)
+		if compat, err = singsrs.Read(bytes.NewReader(data), true); err != nil {
+			return nil, fmt.Errorf("rule-set: %w", err)
 		}
-		srsData = data
-	} else {
-		if err := json.Unmarshal(data, &compat); err != nil {
-			return nil, 0, fmt.Errorf("this is not a sing-box rule-set (.srs or JSON): %w", err)
-		}
+	} else if err := json.Unmarshal(data, &compat); err != nil {
+		return nil, fmt.Errorf("this is not a sing-box rule-set (.srs or JSON): %w", err)
 	}
 	plain, err := compat.Upgrade()
 	if err != nil {
-		return nil, 0, fmt.Errorf("rule-set: %w", err)
+		return nil, fmt.Errorf("rule-set: %w", err)
 	}
 	if len(plain.Rules) == 0 {
-		return nil, 0, fmt.Errorf("the rule-set has no rules")
+		return nil, fmt.Errorf("the rule-set has no rules")
 	}
-	if srsData == nil {
-		if srsData, err = writeRuleSet(plain.Rules); err != nil {
-			return nil, 0, err
-		}
-	} else if err := checkRules(plain.Rules); err != nil {
-		return nil, 0, err
-	}
-	return srsData, len(plain.Rules), nil
+	return plain.Rules, nil
 }
 
 // RuleSetFiles are the files the engine reads for a list that is a binary rule-set: <id>.srs and, unless the list

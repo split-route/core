@@ -221,8 +221,8 @@ func TestHostAppliesABurstOnce(t *testing.T) {
 	defer h.close()
 	h.connect("t1", "Office", opts("a", "pa"))
 	h.connect("t2", "Home", opts("b", "pb"))
-	h.setLists([]hostList{{ID: "l-1", Name: "Ads", Action: rules.Block}})
-	h.setLists([]hostList{{ID: "l-1", Name: "Ads", Action: rules.Direct}})
+	h.setLists([]hostList{{ID: "l-1", Name: "Ads", Action: rules.Block}}, false)
+	h.setLists([]hostList{{ID: "l-1", Name: "Ads", Action: rules.Direct}}, false)
 	time.Sleep(250 * time.Millisecond)
 	if f.count() != 1 {
 		t.Fatalf("%d engines for one burst of edits", f.count())
@@ -328,7 +328,7 @@ func TestHostAFailedTunnelIsNotRetried(t *testing.T) {
 	}
 	h.mu.Unlock()
 	// An unrelated edit reloads: the failed tunnel's credentials are not in it.
-	h.setLists([]hostList{{ID: "l-1", Name: "Ads", Action: rules.Block}})
+	h.setLists([]hostList{{ID: "l-1", Name: "Ads", Action: rules.Block}}, false)
 	h.applyNow()
 	if c := f.latest().last(); len(c.Tunnels) != 1 || c.Tunnels[0].ID != "t2" || strings.Contains(string(c.Tunnels[0].Options), "wrong") {
 		t.Errorf("reload after a failure carried %v", ids(c))
@@ -409,7 +409,7 @@ func TestHostListsNamingAnUnconnectedTunnelAreBlocked(t *testing.T) {
 	h.setLists([]hostList{
 		{ID: "l-1", Name: "Social", Action: rules.Tunnel, Tunnel: "home"}, // by name, any case
 		{ID: "l-2", Name: "Work", Action: rules.Tunnel},                   // the default
-	})
+	}, false)
 	h.connect("t1", "Office", opts("a", "pa"))
 	h.applyNow()
 	c := f.latest().last()

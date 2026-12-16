@@ -28,7 +28,6 @@ type Backend interface {
 	CheckRuleSet(data []byte) (RuleSetInfo, error)
 	CheckRules(spec config.RuleSpec) error
 	CanonEntries(lines []string) []Canon
-	LegacyExport() (LegacyState, error)
 	// RouteTest says where a connection to a name or address would go, by the rules the engine has now.
 	RouteTest(query string) (RouteResult, error)
 	// ExitIP asks a fixed address through the selected server for the address the internet sees. The address is the

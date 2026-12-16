@@ -28,7 +28,6 @@ service Supervisor {
   rpc RunLatency(RunLatencyRequest) returns (RunLatencyResponse); // API rev 32: measure the default tunnel now, without waiting for the schedule
   // Restart makes the service exit so its supervisor (launchd, systemd) starts the updated binary.
   rpc Restart(RestartRequest) returns (RestartResponse);
-  rpc LegacyExport(LegacyExportRequest) returns (LegacyState);
   // Watch (API rev 34) is the service's events: the whole status first, then again after every change, the per-second speeds while
   // recording, and a heartbeat every few seconds. It ends when the service restarts or the client falls behind; the client
   // subscribes again and gets the whole status again, so nothing is replayed. The unary calls stay: Status is always the truth.
@@ -77,6 +76,8 @@ message Snapshot {
   LatencySpec latency = 23; // how the default tunnel's latency is measured (API rev 32); unset: the service's own
   AutoSpec auto = 22; // set: the service chooses the default tunnel among auto.members (API rev 31); selected is only where it starts
   ProxySpec proxy = 19; // set: a local proxy instead of the tun (API rev 29; an older service ignores it and runs the tun)
+  repeated string exclude_apps = 25; // API rev 39: Android applications (package names) kept out of the VPN altogether; other systems ignore it
+  bool ordered = 24; // API rev 38: lists apply in the order sent (first match wins), and the LAN goes where they send it (an older service applies block, direct, then tunnel lists, and keeps the LAN direct)
 }
 
 message FinalSpec {
@@ -177,6 +178,7 @@ message RuleSpec {
   repeated string protocol = 15;
   repeated string client = 16;
   int32 ip_version = 17;
+  repeated bytes rule_sets = 18; // API rev 38: rule-sets (.srs or sing-box's JSON source), matched as one field: a connection any of them matches
 }
 
 // ---- status ----
@@ -364,19 +366,6 @@ message ExitIpResponse {
 message RestartRequest {}
 message RestartResponse {}
 
-message LegacyExportRequest {}
-message LegacyState {
-  map<string, LegacyTunnel> tunnels = 1;
-  map<string, LegacySub> subscriptions = 2;
-}
-message LegacyTunnel {
-  string profile = 1;
-  string options = 2;
-}
-message LegacySub {
-  string url = 1;
-  Usage usage = 2;
-}
 message Usage {
   int64 upload = 1;
   int64 download = 2;

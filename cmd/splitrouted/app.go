@@ -15,7 +15,6 @@ import (
 	"github.com/split-route/core/platform/netbind"
 	"github.com/split-route/core/platform/sysdns"
 	"github.com/split-route/core/supervisor"
-	"github.com/split-route/core/supervisor/api"
 )
 
 // app is the supervisor plus what only a root service has: the restart that lets the service manager start an updated
@@ -56,8 +55,6 @@ func (a *app) Restart() error {
 	})
 	return nil
 }
-
-func (a *app) LegacyExport() (api.LegacyState, error) { return a.old.Export() }
 
 // run keeps the service up until ctx ends or a restart is asked for.
 func (a *app) run(ctx context.Context) error {

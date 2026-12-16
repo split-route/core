@@ -38,10 +38,3 @@ func TestRestartEndsRun(t *testing.T) {
 		t.Fatal("run did not return after Restart")
 	}
 }
-
-func TestLegacyExportOfAnEmptyState(t *testing.T) {
-	l, err := testApp(t).LegacyExport()
-	if err != nil || l.Tunnels == nil || l.Subscriptions == nil || len(l.Tunnels)+len(l.Subscriptions) != 0 {
-		t.Fatalf("%+v, %v", l, err)
-	}
-}

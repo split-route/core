@@ -169,7 +169,7 @@ func (h *host) buildLocked() config.Config {
 	if inbound.Mode == "" || inbound.Mode == "tun" { // the stack and the MTU are the tun's
 		inbound.Stack, inbound.MTU = h.tunStack, h.tunMTU
 	}
-	cfg := config.Config{WorkDir: h.workDir, Default: h.selected, BlockQUIC: h.blockQUIC, BlockSTUN: h.blockSTUN, BlockIPv6: h.blockIPv6, Stats: h.stats, TLSFingerprint: h.tlsPrint, TLSFragment: h.tlsFrag, TLSRecordFragment: h.tlsRecord, Inbound: inbound,
+	cfg := config.Config{WorkDir: h.workDir, Default: h.selected, BlockQUIC: h.blockQUIC, BlockSTUN: h.blockSTUN, BlockIPv6: h.blockIPv6, ExcludeApps: h.exclude, Ordered: h.ordered, Stats: h.stats, TLSFingerprint: h.tlsPrint, TLSFragment: h.tlsFrag, TLSRecordFragment: h.tlsRecord, Inbound: inbound,
 		DNS: config.DNS{Type: h.dnsType, Remote: h.dnsServer, Port: h.dnsPort, Path: h.dnsPath, FakeIP: h.fakeIP, FakeIPRange: h.fakeRange, Fallback: h.dnsMore, Direct: h.dnsDirect}, Log: config.Log{Level: "info"}}
 	byName := map[string]string{}
 	blocked := h.blockedLocked()

@@ -62,6 +62,13 @@ type Config struct {
 	// rejected, and apps' AAAA lookups are answered empty so they use IPv4 at once. The engine's own lookups of servers'
 	// names are not touched. Tun mode only.
 	BlockIPv6 bool `json:"block_ipv6,omitempty"`
+	// Ordered applies Lists in their order, the first that matches deciding, and keeps no rule of its own for the local network
+	// (a list of its addresses sends it where the person wants). Unset: block lists, then direct, then tunnel ones, after a rule
+	// that keeps the local network direct (tun mode).
+	Ordered bool `json:"ordered,omitempty"`
+	// ExcludeApps are Android applications (package names) the tun leaves out: the system never sends their traffic into it.
+	// Android's tun only; ignored elsewhere and in proxy mode.
+	ExcludeApps []string `json:"exclude_apps,omitempty"`
 	// Stats makes the engine count the bytes it carries, direct and through a server, and the fastest second (Engine.Stats).
 	// It attaches a tracker as the engine starts, so turning it on while the engine runs restarts it; off, nothing is attached.
 	// Nothing about where the traffic went is kept.

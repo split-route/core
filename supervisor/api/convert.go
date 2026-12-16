@@ -27,7 +27,7 @@ func snapshotFromPB(p *pb.Snapshot) (Snapshot, error) {
 		Final:     FinalSpec{Action: rules.Action(p.GetFinal().GetAction()), Tunnel: p.GetFinal().GetTunnel()},
 		BlockQUIC: p.GetBlockQuic(), BlockSTUN: p.GetBlockStun(), Stats: p.GetStats(), BlockIPv6: p.GetBlockIpv6(),
 		TLSFingerprint: p.GetTlsFingerprint(), TLSFragment: p.GetTlsFragment(), TLSRecordFragment: p.GetTlsRecordFragment(), Retry: p.GetRetry(), LoadAll: p.GetLoadAll(),
-		KillSwitch: p.GetKillSwitch(), KillSwitchLAN: p.GetKillSwitchLan(),
+		KillSwitch: p.GetKillSwitch(), KillSwitchLAN: p.GetKillSwitchLan(), Ordered: p.GetOrdered(), ExcludeApps: p.GetExcludeApps(),
 		Tunnels: make([]TunnelSpec, 0, len(p.GetTunnels())), Lists: make([]ListSpec, 0, len(p.GetLists())),
 	}
 	if d := p.GetDns(); d != nil {
@@ -86,7 +86,7 @@ func ruleSpecFromPB(r *pb.RuleSpec) (config.RuleSpec, error) {
 		IPCIDR: r.GetIpCidr(), Port: ports, PortRange: r.GetPortRange(),
 		ProcessName: r.GetProcessName(), ProcessPath: r.GetProcessPath(), ProcessPathRegex: r.GetProcessPathRegex(),
 		Applications: r.GetApplications(), Network: r.GetNetwork(),
-		Protocol: r.GetProtocol(), Client: r.GetClient(), IPVersion: int(r.GetIpVersion()),
+		Protocol: r.GetProtocol(), Client: r.GetClient(), IPVersion: int(r.GetIpVersion()), RuleSets: r.GetRuleSets(),
 	}, nil
 }
 
@@ -143,21 +143,6 @@ func trafficToPB(t Traffic) *pb.TrafficResponse {
 	}
 	if s := t.Session; s != nil {
 		r.Session = &pb.TrafficSession{SinceMs: s.Since, Down: s.Down, Up: s.Up, PeakDown: s.PeakDown, PeakUp: s.PeakUp}
-	}
-	return r
-}
-
-func legacyToPB(l LegacyState) *pb.LegacyState {
-	r := &pb.LegacyState{Tunnels: map[string]*pb.LegacyTunnel{}, Subscriptions: map[string]*pb.LegacySub{}}
-	for k, t := range l.Tunnels {
-		r.Tunnels[k] = &pb.LegacyTunnel{Profile: t.Profile, Options: t.Options}
-	}
-	for k, s := range l.Subscriptions {
-		x := &pb.LegacySub{Url: s.URL}
-		if u := s.Usage; u != nil {
-			x.Usage = &pb.Usage{Upload: u.Upload, Download: u.Download, Total: u.Total, Expire: u.Expire}
-		}
-		r.Subscriptions[k] = x
 	}
 	return r
 }

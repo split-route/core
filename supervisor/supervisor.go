@@ -2,7 +2,7 @@
 // the app about it. It keeps no settings, tunnels or lists on disk: the app owns
 // them and sends the desired state (Apply), which the supervisor hands to the
 // host (host.go), which runs the engine. It implements api.Backend except for
-// what belongs to the platform (Restart, LegacyExport): the daemon, the Network
+// what belongs to the platform (Restart): the daemon, the Network
 // Extension or the VpnService wraps it and adds those.
 //
 // What differs by platform comes in through Config: the kill switch, the way

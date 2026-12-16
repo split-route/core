@@ -13,9 +13,14 @@ import (
 	"github.com/split-route/core/ruleset"
 )
 
+// goos is the system the engine runs on (a variable so a test can build for another).
+var goos = runtime.GOOS
+
 // Routing, in order: sniff, DNS hijack (tun mode), private addresses direct,
 // block lists, direct lists, tunnel lists, then the default tunnel. First match
-// wins, so block beats direct beats tunnel.
+// wins, so block beats direct beats tunnel. With Config.Ordered the lists apply in
+// their own order and the private addresses get no rule of their own: a list
+// routes them.
 //
 // A tunnel list whose tunnel isn't connected is not sent anywhere else: the
 // tunnel's endpoint refuses the connection.
@@ -221,7 +226,7 @@ func Build(c Config) ([]byte, error) {
 		resolver := "local" // the server's own name must not need a tunnel
 		// An endpoint (OpenVPN, WireGuard) keeps the system resolver, except on Android: there it has no resolv.conf to read, and the
 		// engine's "local" resolver falls back to [::1]:53 and never finds the server.
-		if !p.endpoint || runtime.GOOS == "android" {
+		if !p.endpoint || goos == "android" {
 			resolver = bootstrapTag
 		}
 		// The detour is the engine's: Via was checked (CheckChains) and detour in options is refused at any depth. A server with a
@@ -279,9 +284,15 @@ func Build(c Config) ([]byte, error) {
 	}
 	if tun {
 		routeRules = append(routeRules,
-			map[string]any{"protocol": "dns", "action": "hijack-dns"},
+			map[string]any{"protocol": "dns", "action": "hijack-dns"})
+		switch {
+		case !c.Ordered:
 			// Strict routing sends the LAN into the tunnel too; keep it local.
-			map[string]any{"ip_is_private": true, "action": "route", "outbound": "direct"})
+			routeRules = append(routeRules, map[string]any{"ip_is_private": true, "action": "route", "outbound": "direct"})
+		case c.BlockIPv6:
+			// The lists route the LAN, but IPv6 is refused below: the local network's own IPv6 stays local, the one place it can go.
+			routeRules = append(routeRules, map[string]any{"ip_is_private": true, "ip_version": 6, "action": "route", "outbound": "direct"})
+		}
 		if c.BlockIPv6 { // after the LAN rule: the local network's own IPv6 stays local
 			routeRules = append(routeRules, map[string]any{"ip_version": 6, "action": "reject"})
 		}
@@ -349,9 +360,14 @@ func Build(c Config) ([]byte, error) {
 		ruleSets = append(ruleSets, map[string]any{"type": "local", "tag": tag, "format": format, "path": path})
 		return tag
 	}
-	for _, tier := range []rules.Action{rules.Block, rules.Direct, rules.Tunnel} {
+	// Unordered, the lists go by action, block beating direct beating tunnel; ordered, in one pass in their own order.
+	tiers := []rules.Action{rules.Block, rules.Direct, rules.Tunnel}
+	if c.Ordered {
+		tiers = []rules.Action{""}
+	}
+	for _, tier := range tiers {
 		for _, l := range c.Lists {
-			if l.Action != tier {
+			if tier != "" && l.Action != tier {
 				continue
 			}
 			// A list is a rule-set file and/or route-level conditions (RouteMatch). Only a list with a file declares a rule-set and
@@ -382,7 +398,7 @@ func Build(c Config) ([]byte, error) {
 					viaTunnel(map[string]any{"rule_set": []string{declare(l.ID+"-dns", ruleset.DNSPath(dir, l.ID))}}, id)
 				}
 			}
-			switch tier {
+			switch l.Action {
 			case rules.Block:
 				add(map[string]any{"action": "reject"})
 			case rules.Direct:
@@ -474,6 +490,9 @@ func Build(c Config) ([]byte, error) {
 		inbound = map[string]any{"type": "tun", "tag": "tun-in", "address": addresses, "auto_route": true, "strict_route": true, "stack": stack}
 		if c.Inbound.MTU != 0 {
 			inbound["mtu"] = c.Inbound.MTU
+		}
+		if goos == "android" && len(c.ExcludeApps) > 0 {
+			inbound["exclude_package"] = c.ExcludeApps
 		}
 	} else {
 		inbound = map[string]any{"type": "mixed", "tag": "proxy-in", "listen": c.Inbound.Listen, "listen_port": c.Inbound.Port}
