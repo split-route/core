@@ -6,6 +6,7 @@ on:
 
 env:
   TAGS: with_gvisor,with_quic,with_utls,with_wireguard,with_openvpn,with_openconnect
+  UPSTREAM_RACES: ^(TestInstanceReloadsRuleSetsInPlace|TestSelectSwitchesWithoutRestarting|TestReloadSwitchesTheFinalRouteWithoutRestarting|TestModeSwitchesTheFinalResolverLive)$
 
 jobs:
   test:
@@ -28,9 +29,11 @@ jobs:
           version: v2.16
           args: --build-tags ${{ env.TAGS }}
       - run: go test -race ./...
-      # The in-place rule-set reload test runs without -race (see "Known upstream races" in CLAUDE.md); everything else keeps it.
-      - run: go test -race -tags $TAGS -skip '^TestInstanceReloadsRuleSetsInPlace$' ./...
-      - run: go test -tags $TAGS -run '^TestInstanceReloadsRuleSetsInPlace$' .
+      # Tests that hit a race inside sing-box run without -race (see "Known upstream races" in CLAUDE.md); everything else keeps it.
+      # The race is real in the service too (clashmode.Manager.SetMode writes the mode unlocked): skipping it here only keeps CI
+      # meaningful until sing-box fixes it.
+      - run: go test -race -tags $TAGS -skip "$UPSTREAM_RACES" ./...
+      - run: go test -tags $TAGS -run "$UPSTREAM_RACES" .
 
   cross:
     strategy:
