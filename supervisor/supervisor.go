@@ -25,6 +25,7 @@ import (
 
 	"github.com/split-route/core/config"
 	"github.com/split-route/core/ruleset"
+	"github.com/split-route/core/status"
 	"github.com/split-route/core/supervisor/api"
 )
 
@@ -197,6 +198,15 @@ func (a *Supervisor) Speeds(sinceMS int64) []api.SpeedSample {
 	}
 	return a.traffic.speedsSince(sinceMS)
 }
+
+// Connections (and Blocked, and CloseConnections): see api.Backend.
+func (a *Supervisor) Connections(closedSinceMS int64) ([]status.Connection, bool) {
+	return a.host.connections(time.UnixMilli(closedSinceMS))
+}
+func (a *Supervisor) Blocked(sinceMS int64) []status.Blocked {
+	return a.host.blocked(time.UnixMilli(sinceMS))
+}
+func (a *Supervisor) CloseConnections(ids []string) { a.host.closeConnections(ids) }
 
 func (a *Supervisor) Logs() []string { return a.host.logLines() }
 

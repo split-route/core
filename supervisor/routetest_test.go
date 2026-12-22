@@ -1,6 +1,7 @@
 package supervisor
 
 import (
+	"net/netip"
 	"testing"
 
 	"github.com/split-route/core/rules"
@@ -56,6 +57,43 @@ func TestRouteTestUsesTheListsTheEngineHas(t *testing.T) {
 	}
 	if _, err := a.RouteTest("not a name"); err == nil {
 		t.Error("a bad query was accepted")
+	}
+}
+
+// A name is looked up through the running engine and the lists' addresses checked against it, in every mode; lists apply in the
+// snapshot's order when it says so.
+func TestRouteTestLooksNamesUp(t *testing.T) {
+	for name, s := range map[string]api.Snapshot{
+		"tun":     {},
+		"fake ip": {DNS: &api.DNSSpec{FakeIP: true}},
+		"proxy":   {Proxy: &api.ProxySpec{Port: 2080}},
+	} {
+		a, f := testApp(t)
+		s.VPN, s.ListsOn, s.Ordered, s.Selected = true, true, true, "t1"
+		s.Tunnels = []api.TunnelSpec{proxy("t1", "Alpha")}
+		s.Lists = []api.ListSpec{
+			{Name: "Near", Action: rules.Direct, Entries: []string{"203.0.113.0/24", "both.example"}},
+			{Name: "Ads", Action: rules.Block, Entries: []string{"both.example"}},
+		}
+		if err := a.Apply(s); err != nil {
+			t.Fatal(name, err)
+		}
+		if got, err := a.RouteTest("near.example"); err != nil || got.Kind != "default" || got.Unresolved != "off" {
+			t.Errorf("%s, engine off: %+v, %v", name, got, err)
+		}
+		eng := applied2(t, a, f)
+		eng.mu.Lock()
+		eng.names = map[string]netip.Addr{"near.example": netip.MustParseAddr("203.0.113.9")}
+		eng.mu.Unlock()
+		if got, err := a.RouteTest("near.example"); err != nil || got.List != "Near" || got.Address != "203.0.113.9" || got.Unresolved != "" {
+			t.Errorf("%s: %+v, %v", name, got, err)
+		}
+		if got, err := a.RouteTest("missing.example"); err != nil || got.Unresolved != "failed" {
+			t.Errorf("%s, a failed lookup: %+v, %v", name, got, err)
+		}
+		if got, err := a.RouteTest("both.example"); err != nil || got.List != "Near" {
+			t.Errorf("%s: the first list in order decides: %+v, %v", name, got, err)
+		}
 	}
 }
 

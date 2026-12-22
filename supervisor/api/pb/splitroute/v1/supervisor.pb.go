@@ -3047,6 +3047,8 @@ type RouteResult struct {
 	Action        string                 `protobuf:"bytes,3,opt,name=action,proto3" json:"action,omitempty"`
 	Tunnel        string                 `protobuf:"bytes,4,opt,name=tunnel,proto3" json:"tunnel,omitempty"`
 	Notes         []string               `protobuf:"bytes,5,rep,name=notes,proto3" json:"notes,omitempty"`
+	Address       string                 `protobuf:"bytes,6,opt,name=address,proto3" json:"address,omitempty"`       // what a name was looked up as, when the lists' addresses were checked against it
+	Unresolved    string                 `protobuf:"bytes,7,opt,name=unresolved,proto3" json:"unresolved,omitempty"` // why the name could not be looked up, so the lists' addresses were not checked: off (the VPN is), no_address (the name has none) or failed
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -3116,6 +3118,510 @@ func (x *RouteResult) GetNotes() []string {
 	return nil
 }
 
+func (x *RouteResult) GetAddress() string {
+	if x != nil {
+		return x.Address
+	}
+	return ""
+}
+
+func (x *RouteResult) GetUnresolved() string {
+	if x != nil {
+		return x.Unresolved
+	}
+	return ""
+}
+
+// closed_since_ms leaves out the connections that closed before it: the now_ms of the last answer, or 0 for all that are remembered.
+type ConnectionsRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	ClosedSinceMs int64                  `protobuf:"varint,1,opt,name=closed_since_ms,json=closedSinceMs,proto3" json:"closed_since_ms,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ConnectionsRequest) Reset() {
+	*x = ConnectionsRequest{}
+	mi := &file_splitroute_v1_supervisor_proto_msgTypes[41]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ConnectionsRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ConnectionsRequest) ProtoMessage() {}
+
+func (x *ConnectionsRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_splitroute_v1_supervisor_proto_msgTypes[41]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ConnectionsRequest.ProtoReflect.Descriptor instead.
+func (*ConnectionsRequest) Descriptor() ([]byte, []int) {
+	return file_splitroute_v1_supervisor_proto_rawDescGZIP(), []int{41}
+}
+
+func (x *ConnectionsRequest) GetClosedSinceMs() int64 {
+	if x != nil {
+		return x.ClosedSinceMs
+	}
+	return 0
+}
+
+type ConnectionsResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Running       bool                   `protobuf:"varint,1,opt,name=running,proto3" json:"running,omitempty"` // false while the VPN is off: there are none
+	NowMs         int64                  `protobuf:"varint,2,opt,name=now_ms,json=nowMs,proto3" json:"now_ms,omitempty"`
+	Connections   []*Connection          `protobuf:"bytes,3,rep,name=connections,proto3" json:"connections,omitempty"`
+	Blocked       []*BlockedRequest      `protobuf:"bytes,4,rep,name=blocked,proto3" json:"blocked,omitempty"` // API rev 41
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ConnectionsResponse) Reset() {
+	*x = ConnectionsResponse{}
+	mi := &file_splitroute_v1_supervisor_proto_msgTypes[42]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ConnectionsResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ConnectionsResponse) ProtoMessage() {}
+
+func (x *ConnectionsResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_splitroute_v1_supervisor_proto_msgTypes[42]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ConnectionsResponse.ProtoReflect.Descriptor instead.
+func (*ConnectionsResponse) Descriptor() ([]byte, []int) {
+	return file_splitroute_v1_supervisor_proto_rawDescGZIP(), []int{42}
+}
+
+func (x *ConnectionsResponse) GetRunning() bool {
+	if x != nil {
+		return x.Running
+	}
+	return false
+}
+
+func (x *ConnectionsResponse) GetNowMs() int64 {
+	if x != nil {
+		return x.NowMs
+	}
+	return 0
+}
+
+func (x *ConnectionsResponse) GetConnections() []*Connection {
+	if x != nil {
+		return x.Connections
+	}
+	return nil
+}
+
+func (x *ConnectionsResponse) GetBlocked() []*BlockedRequest {
+	if x != nil {
+		return x.Blocked
+	}
+	return nil
+}
+
+// BlockedRequest is a request that a rule refused; the same one made again is counted, not repeated. Its fields are as in Connection.
+type BlockedRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Id            string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
+	Network       string                 `protobuf:"bytes,2,opt,name=network,proto3" json:"network,omitempty"`
+	Host          string                 `protobuf:"bytes,3,opt,name=host,proto3" json:"host,omitempty"`
+	Address       string                 `protobuf:"bytes,4,opt,name=address,proto3" json:"address,omitempty"`
+	Port          uint32                 `protobuf:"varint,5,opt,name=port,proto3" json:"port,omitempty"`
+	App           string                 `protobuf:"bytes,6,opt,name=app,proto3" json:"app,omitempty"`
+	Rule          string                 `protobuf:"bytes,7,opt,name=rule,proto3" json:"rule,omitempty"` // what refused it: list, stun, ipv6, quic (the settings that block those) or default
+	List          string                 `protobuf:"bytes,8,opt,name=list,proto3" json:"list,omitempty"`
+	Count         int64                  `protobuf:"varint,9,opt,name=count,proto3" json:"count,omitempty"` // about how many attempts
+	FirstMs       int64                  `protobuf:"varint,10,opt,name=first_ms,json=firstMs,proto3" json:"first_ms,omitempty"`
+	LastMs        int64                  `protobuf:"varint,11,opt,name=last_ms,json=lastMs,proto3" json:"last_ms,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *BlockedRequest) Reset() {
+	*x = BlockedRequest{}
+	mi := &file_splitroute_v1_supervisor_proto_msgTypes[43]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *BlockedRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*BlockedRequest) ProtoMessage() {}
+
+func (x *BlockedRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_splitroute_v1_supervisor_proto_msgTypes[43]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use BlockedRequest.ProtoReflect.Descriptor instead.
+func (*BlockedRequest) Descriptor() ([]byte, []int) {
+	return file_splitroute_v1_supervisor_proto_rawDescGZIP(), []int{43}
+}
+
+func (x *BlockedRequest) GetId() string {
+	if x != nil {
+		return x.Id
+	}
+	return ""
+}
+
+func (x *BlockedRequest) GetNetwork() string {
+	if x != nil {
+		return x.Network
+	}
+	return ""
+}
+
+func (x *BlockedRequest) GetHost() string {
+	if x != nil {
+		return x.Host
+	}
+	return ""
+}
+
+func (x *BlockedRequest) GetAddress() string {
+	if x != nil {
+		return x.Address
+	}
+	return ""
+}
+
+func (x *BlockedRequest) GetPort() uint32 {
+	if x != nil {
+		return x.Port
+	}
+	return 0
+}
+
+func (x *BlockedRequest) GetApp() string {
+	if x != nil {
+		return x.App
+	}
+	return ""
+}
+
+func (x *BlockedRequest) GetRule() string {
+	if x != nil {
+		return x.Rule
+	}
+	return ""
+}
+
+func (x *BlockedRequest) GetList() string {
+	if x != nil {
+		return x.List
+	}
+	return ""
+}
+
+func (x *BlockedRequest) GetCount() int64 {
+	if x != nil {
+		return x.Count
+	}
+	return 0
+}
+
+func (x *BlockedRequest) GetFirstMs() int64 {
+	if x != nil {
+		return x.FirstMs
+	}
+	return 0
+}
+
+func (x *BlockedRequest) GetLastMs() int64 {
+	if x != nil {
+		return x.LastMs
+	}
+	return 0
+}
+
+type Connection struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Id            string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
+	Network       string                 `protobuf:"bytes,2,opt,name=network,proto3" json:"network,omitempty"` // tcp, udp or icmp
+	Host          string                 `protobuf:"bytes,3,opt,name=host,proto3" json:"host,omitempty"`       // the name asked for; empty when only the address is known
+	Address       string                 `protobuf:"bytes,4,opt,name=address,proto3" json:"address,omitempty"` // empty when only the server looks the name up
+	Port          uint32                 `protobuf:"varint,5,opt,name=port,proto3" json:"port,omitempty"`
+	Source        string                 `protobuf:"bytes,6,opt,name=source,proto3" json:"source,omitempty"`     // the address it came from: this device's, or one that uses the shared proxy
+	App           string                 `protobuf:"bytes,7,opt,name=app,proto3" json:"app,omitempty"`           // the path of the program, on Android its package name; empty when unknown
+	Protocol      string                 `protobuf:"bytes,8,opt,name=protocol,proto3" json:"protocol,omitempty"` // what the traffic was read as (tls, http, quic, ...)
+	Rule          string                 `protobuf:"bytes,9,opt,name=rule,proto3" json:"rule,omitempty"`         // what decided: list, local, bypass or default
+	List          string                 `protobuf:"bytes,10,opt,name=list,proto3" json:"list,omitempty"`        // the list's name
+	Direct        bool                   `protobuf:"varint,11,opt,name=direct,proto3" json:"direct,omitempty"`
+	Tunnel        string                 `protobuf:"bytes,12,opt,name=tunnel,proto3" json:"tunnel,omitempty"`  // the ID of the tunnel; empty when direct or pooled
+	Pooled        bool                   `protobuf:"varint,13,opt,name=pooled,proto3" json:"pooled,omitempty"` // through auto select's set of servers; which one is not known
+	Up            int64                  `protobuf:"varint,14,opt,name=up,proto3" json:"up,omitempty"`
+	Down          int64                  `protobuf:"varint,15,opt,name=down,proto3" json:"down,omitempty"`
+	StartedMs     int64                  `protobuf:"varint,16,opt,name=started_ms,json=startedMs,proto3" json:"started_ms,omitempty"`
+	ClosedMs      int64                  `protobuf:"varint,17,opt,name=closed_ms,json=closedMs,proto3" json:"closed_ms,omitempty"` // 0 while it is open
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *Connection) Reset() {
+	*x = Connection{}
+	mi := &file_splitroute_v1_supervisor_proto_msgTypes[44]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *Connection) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*Connection) ProtoMessage() {}
+
+func (x *Connection) ProtoReflect() protoreflect.Message {
+	mi := &file_splitroute_v1_supervisor_proto_msgTypes[44]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use Connection.ProtoReflect.Descriptor instead.
+func (*Connection) Descriptor() ([]byte, []int) {
+	return file_splitroute_v1_supervisor_proto_rawDescGZIP(), []int{44}
+}
+
+func (x *Connection) GetId() string {
+	if x != nil {
+		return x.Id
+	}
+	return ""
+}
+
+func (x *Connection) GetNetwork() string {
+	if x != nil {
+		return x.Network
+	}
+	return ""
+}
+
+func (x *Connection) GetHost() string {
+	if x != nil {
+		return x.Host
+	}
+	return ""
+}
+
+func (x *Connection) GetAddress() string {
+	if x != nil {
+		return x.Address
+	}
+	return ""
+}
+
+func (x *Connection) GetPort() uint32 {
+	if x != nil {
+		return x.Port
+	}
+	return 0
+}
+
+func (x *Connection) GetSource() string {
+	if x != nil {
+		return x.Source
+	}
+	return ""
+}
+
+func (x *Connection) GetApp() string {
+	if x != nil {
+		return x.App
+	}
+	return ""
+}
+
+func (x *Connection) GetProtocol() string {
+	if x != nil {
+		return x.Protocol
+	}
+	return ""
+}
+
+func (x *Connection) GetRule() string {
+	if x != nil {
+		return x.Rule
+	}
+	return ""
+}
+
+func (x *Connection) GetList() string {
+	if x != nil {
+		return x.List
+	}
+	return ""
+}
+
+func (x *Connection) GetDirect() bool {
+	if x != nil {
+		return x.Direct
+	}
+	return false
+}
+
+func (x *Connection) GetTunnel() string {
+	if x != nil {
+		return x.Tunnel
+	}
+	return ""
+}
+
+func (x *Connection) GetPooled() bool {
+	if x != nil {
+		return x.Pooled
+	}
+	return false
+}
+
+func (x *Connection) GetUp() int64 {
+	if x != nil {
+		return x.Up
+	}
+	return 0
+}
+
+func (x *Connection) GetDown() int64 {
+	if x != nil {
+		return x.Down
+	}
+	return 0
+}
+
+func (x *Connection) GetStartedMs() int64 {
+	if x != nil {
+		return x.StartedMs
+	}
+	return 0
+}
+
+func (x *Connection) GetClosedMs() int64 {
+	if x != nil {
+		return x.ClosedMs
+	}
+	return 0
+}
+
+type CloseConnectionsRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Ids           []string               `protobuf:"bytes,1,rep,name=ids,proto3" json:"ids,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *CloseConnectionsRequest) Reset() {
+	*x = CloseConnectionsRequest{}
+	mi := &file_splitroute_v1_supervisor_proto_msgTypes[45]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *CloseConnectionsRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*CloseConnectionsRequest) ProtoMessage() {}
+
+func (x *CloseConnectionsRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_splitroute_v1_supervisor_proto_msgTypes[45]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use CloseConnectionsRequest.ProtoReflect.Descriptor instead.
+func (*CloseConnectionsRequest) Descriptor() ([]byte, []int) {
+	return file_splitroute_v1_supervisor_proto_rawDescGZIP(), []int{45}
+}
+
+func (x *CloseConnectionsRequest) GetIds() []string {
+	if x != nil {
+		return x.Ids
+	}
+	return nil
+}
+
+type CloseConnectionsResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *CloseConnectionsResponse) Reset() {
+	*x = CloseConnectionsResponse{}
+	mi := &file_splitroute_v1_supervisor_proto_msgTypes[46]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *CloseConnectionsResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*CloseConnectionsResponse) ProtoMessage() {}
+
+func (x *CloseConnectionsResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_splitroute_v1_supervisor_proto_msgTypes[46]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use CloseConnectionsResponse.ProtoReflect.Descriptor instead.
+func (*CloseConnectionsResponse) Descriptor() ([]byte, []int) {
+	return file_splitroute_v1_supervisor_proto_rawDescGZIP(), []int{46}
+}
+
 type ExitIpRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	unknownFields protoimpl.UnknownFields
@@ -3124,7 +3630,7 @@ type ExitIpRequest struct {
 
 func (x *ExitIpRequest) Reset() {
 	*x = ExitIpRequest{}
-	mi := &file_splitroute_v1_supervisor_proto_msgTypes[41]
+	mi := &file_splitroute_v1_supervisor_proto_msgTypes[47]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3136,7 +3642,7 @@ func (x *ExitIpRequest) String() string {
 func (*ExitIpRequest) ProtoMessage() {}
 
 func (x *ExitIpRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_splitroute_v1_supervisor_proto_msgTypes[41]
+	mi := &file_splitroute_v1_supervisor_proto_msgTypes[47]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3149,7 +3655,7 @@ func (x *ExitIpRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ExitIpRequest.ProtoReflect.Descriptor instead.
 func (*ExitIpRequest) Descriptor() ([]byte, []int) {
-	return file_splitroute_v1_supervisor_proto_rawDescGZIP(), []int{41}
+	return file_splitroute_v1_supervisor_proto_rawDescGZIP(), []int{47}
 }
 
 type ExitIpResponse struct {
@@ -3163,7 +3669,7 @@ type ExitIpResponse struct {
 
 func (x *ExitIpResponse) Reset() {
 	*x = ExitIpResponse{}
-	mi := &file_splitroute_v1_supervisor_proto_msgTypes[42]
+	mi := &file_splitroute_v1_supervisor_proto_msgTypes[48]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3175,7 +3681,7 @@ func (x *ExitIpResponse) String() string {
 func (*ExitIpResponse) ProtoMessage() {}
 
 func (x *ExitIpResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_splitroute_v1_supervisor_proto_msgTypes[42]
+	mi := &file_splitroute_v1_supervisor_proto_msgTypes[48]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3188,7 +3694,7 @@ func (x *ExitIpResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ExitIpResponse.ProtoReflect.Descriptor instead.
 func (*ExitIpResponse) Descriptor() ([]byte, []int) {
-	return file_splitroute_v1_supervisor_proto_rawDescGZIP(), []int{42}
+	return file_splitroute_v1_supervisor_proto_rawDescGZIP(), []int{48}
 }
 
 func (x *ExitIpResponse) GetIp() string {
@@ -3220,7 +3726,7 @@ type RestartRequest struct {
 
 func (x *RestartRequest) Reset() {
 	*x = RestartRequest{}
-	mi := &file_splitroute_v1_supervisor_proto_msgTypes[43]
+	mi := &file_splitroute_v1_supervisor_proto_msgTypes[49]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3232,7 +3738,7 @@ func (x *RestartRequest) String() string {
 func (*RestartRequest) ProtoMessage() {}
 
 func (x *RestartRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_splitroute_v1_supervisor_proto_msgTypes[43]
+	mi := &file_splitroute_v1_supervisor_proto_msgTypes[49]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3245,7 +3751,7 @@ func (x *RestartRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RestartRequest.ProtoReflect.Descriptor instead.
 func (*RestartRequest) Descriptor() ([]byte, []int) {
-	return file_splitroute_v1_supervisor_proto_rawDescGZIP(), []int{43}
+	return file_splitroute_v1_supervisor_proto_rawDescGZIP(), []int{49}
 }
 
 type RestartResponse struct {
@@ -3256,7 +3762,7 @@ type RestartResponse struct {
 
 func (x *RestartResponse) Reset() {
 	*x = RestartResponse{}
-	mi := &file_splitroute_v1_supervisor_proto_msgTypes[44]
+	mi := &file_splitroute_v1_supervisor_proto_msgTypes[50]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3268,7 +3774,7 @@ func (x *RestartResponse) String() string {
 func (*RestartResponse) ProtoMessage() {}
 
 func (x *RestartResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_splitroute_v1_supervisor_proto_msgTypes[44]
+	mi := &file_splitroute_v1_supervisor_proto_msgTypes[50]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3281,7 +3787,7 @@ func (x *RestartResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RestartResponse.ProtoReflect.Descriptor instead.
 func (*RestartResponse) Descriptor() ([]byte, []int) {
-	return file_splitroute_v1_supervisor_proto_rawDescGZIP(), []int{44}
+	return file_splitroute_v1_supervisor_proto_rawDescGZIP(), []int{50}
 }
 
 type Usage struct {
@@ -3296,7 +3802,7 @@ type Usage struct {
 
 func (x *Usage) Reset() {
 	*x = Usage{}
-	mi := &file_splitroute_v1_supervisor_proto_msgTypes[45]
+	mi := &file_splitroute_v1_supervisor_proto_msgTypes[51]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3308,7 +3814,7 @@ func (x *Usage) String() string {
 func (*Usage) ProtoMessage() {}
 
 func (x *Usage) ProtoReflect() protoreflect.Message {
-	mi := &file_splitroute_v1_supervisor_proto_msgTypes[45]
+	mi := &file_splitroute_v1_supervisor_proto_msgTypes[51]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3321,7 +3827,7 @@ func (x *Usage) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Usage.ProtoReflect.Descriptor instead.
 func (*Usage) Descriptor() ([]byte, []int) {
-	return file_splitroute_v1_supervisor_proto_rawDescGZIP(), []int{45}
+	return file_splitroute_v1_supervisor_proto_rawDescGZIP(), []int{51}
 }
 
 func (x *Usage) GetUpload() int64 {
@@ -3361,7 +3867,7 @@ type CheckProfileRequest struct {
 
 func (x *CheckProfileRequest) Reset() {
 	*x = CheckProfileRequest{}
-	mi := &file_splitroute_v1_supervisor_proto_msgTypes[46]
+	mi := &file_splitroute_v1_supervisor_proto_msgTypes[52]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3373,7 +3879,7 @@ func (x *CheckProfileRequest) String() string {
 func (*CheckProfileRequest) ProtoMessage() {}
 
 func (x *CheckProfileRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_splitroute_v1_supervisor_proto_msgTypes[46]
+	mi := &file_splitroute_v1_supervisor_proto_msgTypes[52]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3386,7 +3892,7 @@ func (x *CheckProfileRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CheckProfileRequest.ProtoReflect.Descriptor instead.
 func (*CheckProfileRequest) Descriptor() ([]byte, []int) {
-	return file_splitroute_v1_supervisor_proto_rawDescGZIP(), []int{46}
+	return file_splitroute_v1_supervisor_proto_rawDescGZIP(), []int{52}
 }
 
 func (x *CheckProfileRequest) GetText() string {
@@ -3410,7 +3916,7 @@ type TunnelCheck struct {
 
 func (x *TunnelCheck) Reset() {
 	*x = TunnelCheck{}
-	mi := &file_splitroute_v1_supervisor_proto_msgTypes[47]
+	mi := &file_splitroute_v1_supervisor_proto_msgTypes[53]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3422,7 +3928,7 @@ func (x *TunnelCheck) String() string {
 func (*TunnelCheck) ProtoMessage() {}
 
 func (x *TunnelCheck) ProtoReflect() protoreflect.Message {
-	mi := &file_splitroute_v1_supervisor_proto_msgTypes[47]
+	mi := &file_splitroute_v1_supervisor_proto_msgTypes[53]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3435,7 +3941,7 @@ func (x *TunnelCheck) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TunnelCheck.ProtoReflect.Descriptor instead.
 func (*TunnelCheck) Descriptor() ([]byte, []int) {
-	return file_splitroute_v1_supervisor_proto_rawDescGZIP(), []int{47}
+	return file_splitroute_v1_supervisor_proto_rawDescGZIP(), []int{53}
 }
 
 func (x *TunnelCheck) GetRemotes() []string {
@@ -3489,7 +3995,7 @@ type ParseLinksRequest struct {
 
 func (x *ParseLinksRequest) Reset() {
 	*x = ParseLinksRequest{}
-	mi := &file_splitroute_v1_supervisor_proto_msgTypes[48]
+	mi := &file_splitroute_v1_supervisor_proto_msgTypes[54]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3501,7 +4007,7 @@ func (x *ParseLinksRequest) String() string {
 func (*ParseLinksRequest) ProtoMessage() {}
 
 func (x *ParseLinksRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_splitroute_v1_supervisor_proto_msgTypes[48]
+	mi := &file_splitroute_v1_supervisor_proto_msgTypes[54]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3514,7 +4020,7 @@ func (x *ParseLinksRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ParseLinksRequest.ProtoReflect.Descriptor instead.
 func (*ParseLinksRequest) Descriptor() ([]byte, []int) {
-	return file_splitroute_v1_supervisor_proto_rawDescGZIP(), []int{48}
+	return file_splitroute_v1_supervisor_proto_rawDescGZIP(), []int{54}
 }
 
 func (x *ParseLinksRequest) GetText() string {
@@ -3534,7 +4040,7 @@ type Nodes struct {
 
 func (x *Nodes) Reset() {
 	*x = Nodes{}
-	mi := &file_splitroute_v1_supervisor_proto_msgTypes[49]
+	mi := &file_splitroute_v1_supervisor_proto_msgTypes[55]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3546,7 +4052,7 @@ func (x *Nodes) String() string {
 func (*Nodes) ProtoMessage() {}
 
 func (x *Nodes) ProtoReflect() protoreflect.Message {
-	mi := &file_splitroute_v1_supervisor_proto_msgTypes[49]
+	mi := &file_splitroute_v1_supervisor_proto_msgTypes[55]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3559,7 +4065,7 @@ func (x *Nodes) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Nodes.ProtoReflect.Descriptor instead.
 func (*Nodes) Descriptor() ([]byte, []int) {
-	return file_splitroute_v1_supervisor_proto_rawDescGZIP(), []int{49}
+	return file_splitroute_v1_supervisor_proto_rawDescGZIP(), []int{55}
 }
 
 func (x *Nodes) GetNodes() []*Node {
@@ -3589,7 +4095,7 @@ type Node struct {
 
 func (x *Node) Reset() {
 	*x = Node{}
-	mi := &file_splitroute_v1_supervisor_proto_msgTypes[50]
+	mi := &file_splitroute_v1_supervisor_proto_msgTypes[56]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3601,7 +4107,7 @@ func (x *Node) String() string {
 func (*Node) ProtoMessage() {}
 
 func (x *Node) ProtoReflect() protoreflect.Message {
-	mi := &file_splitroute_v1_supervisor_proto_msgTypes[50]
+	mi := &file_splitroute_v1_supervisor_proto_msgTypes[56]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3614,7 +4120,7 @@ func (x *Node) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Node.ProtoReflect.Descriptor instead.
 func (*Node) Descriptor() ([]byte, []int) {
-	return file_splitroute_v1_supervisor_proto_rawDescGZIP(), []int{50}
+	return file_splitroute_v1_supervisor_proto_rawDescGZIP(), []int{56}
 }
 
 func (x *Node) GetName() string {
@@ -3662,7 +4168,7 @@ type Skipped struct {
 
 func (x *Skipped) Reset() {
 	*x = Skipped{}
-	mi := &file_splitroute_v1_supervisor_proto_msgTypes[51]
+	mi := &file_splitroute_v1_supervisor_proto_msgTypes[57]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3674,7 +4180,7 @@ func (x *Skipped) String() string {
 func (*Skipped) ProtoMessage() {}
 
 func (x *Skipped) ProtoReflect() protoreflect.Message {
-	mi := &file_splitroute_v1_supervisor_proto_msgTypes[51]
+	mi := &file_splitroute_v1_supervisor_proto_msgTypes[57]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3687,7 +4193,7 @@ func (x *Skipped) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Skipped.ProtoReflect.Descriptor instead.
 func (*Skipped) Descriptor() ([]byte, []int) {
-	return file_splitroute_v1_supervisor_proto_rawDescGZIP(), []int{51}
+	return file_splitroute_v1_supervisor_proto_rawDescGZIP(), []int{57}
 }
 
 func (x *Skipped) GetLabel() string {
@@ -3715,7 +4221,7 @@ type ParseEntriesRequest struct {
 
 func (x *ParseEntriesRequest) Reset() {
 	*x = ParseEntriesRequest{}
-	mi := &file_splitroute_v1_supervisor_proto_msgTypes[52]
+	mi := &file_splitroute_v1_supervisor_proto_msgTypes[58]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3727,7 +4233,7 @@ func (x *ParseEntriesRequest) String() string {
 func (*ParseEntriesRequest) ProtoMessage() {}
 
 func (x *ParseEntriesRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_splitroute_v1_supervisor_proto_msgTypes[52]
+	mi := &file_splitroute_v1_supervisor_proto_msgTypes[58]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3740,7 +4246,7 @@ func (x *ParseEntriesRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ParseEntriesRequest.ProtoReflect.Descriptor instead.
 func (*ParseEntriesRequest) Descriptor() ([]byte, []int) {
-	return file_splitroute_v1_supervisor_proto_rawDescGZIP(), []int{52}
+	return file_splitroute_v1_supervisor_proto_rawDescGZIP(), []int{58}
 }
 
 func (x *ParseEntriesRequest) GetText() string {
@@ -3775,7 +4281,7 @@ type Entries struct {
 
 func (x *Entries) Reset() {
 	*x = Entries{}
-	mi := &file_splitroute_v1_supervisor_proto_msgTypes[53]
+	mi := &file_splitroute_v1_supervisor_proto_msgTypes[59]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3787,7 +4293,7 @@ func (x *Entries) String() string {
 func (*Entries) ProtoMessage() {}
 
 func (x *Entries) ProtoReflect() protoreflect.Message {
-	mi := &file_splitroute_v1_supervisor_proto_msgTypes[53]
+	mi := &file_splitroute_v1_supervisor_proto_msgTypes[59]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3800,7 +4306,7 @@ func (x *Entries) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Entries.ProtoReflect.Descriptor instead.
 func (*Entries) Descriptor() ([]byte, []int) {
-	return file_splitroute_v1_supervisor_proto_rawDescGZIP(), []int{53}
+	return file_splitroute_v1_supervisor_proto_rawDescGZIP(), []int{59}
 }
 
 func (x *Entries) GetCount() int32 {
@@ -3833,7 +4339,7 @@ type CheckRulesRequest struct {
 
 func (x *CheckRulesRequest) Reset() {
 	*x = CheckRulesRequest{}
-	mi := &file_splitroute_v1_supervisor_proto_msgTypes[54]
+	mi := &file_splitroute_v1_supervisor_proto_msgTypes[60]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3845,7 +4351,7 @@ func (x *CheckRulesRequest) String() string {
 func (*CheckRulesRequest) ProtoMessage() {}
 
 func (x *CheckRulesRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_splitroute_v1_supervisor_proto_msgTypes[54]
+	mi := &file_splitroute_v1_supervisor_proto_msgTypes[60]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3858,7 +4364,7 @@ func (x *CheckRulesRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CheckRulesRequest.ProtoReflect.Descriptor instead.
 func (*CheckRulesRequest) Descriptor() ([]byte, []int) {
-	return file_splitroute_v1_supervisor_proto_rawDescGZIP(), []int{54}
+	return file_splitroute_v1_supervisor_proto_rawDescGZIP(), []int{60}
 }
 
 func (x *CheckRulesRequest) GetRules() *RuleSpec {
@@ -3876,7 +4382,7 @@ type CheckRulesResponse struct {
 
 func (x *CheckRulesResponse) Reset() {
 	*x = CheckRulesResponse{}
-	mi := &file_splitroute_v1_supervisor_proto_msgTypes[55]
+	mi := &file_splitroute_v1_supervisor_proto_msgTypes[61]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3888,7 +4394,7 @@ func (x *CheckRulesResponse) String() string {
 func (*CheckRulesResponse) ProtoMessage() {}
 
 func (x *CheckRulesResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_splitroute_v1_supervisor_proto_msgTypes[55]
+	mi := &file_splitroute_v1_supervisor_proto_msgTypes[61]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3901,7 +4407,7 @@ func (x *CheckRulesResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CheckRulesResponse.ProtoReflect.Descriptor instead.
 func (*CheckRulesResponse) Descriptor() ([]byte, []int) {
-	return file_splitroute_v1_supervisor_proto_rawDescGZIP(), []int{55}
+	return file_splitroute_v1_supervisor_proto_rawDescGZIP(), []int{61}
 }
 
 type CheckRuleSetRequest struct {
@@ -3913,7 +4419,7 @@ type CheckRuleSetRequest struct {
 
 func (x *CheckRuleSetRequest) Reset() {
 	*x = CheckRuleSetRequest{}
-	mi := &file_splitroute_v1_supervisor_proto_msgTypes[56]
+	mi := &file_splitroute_v1_supervisor_proto_msgTypes[62]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3925,7 +4431,7 @@ func (x *CheckRuleSetRequest) String() string {
 func (*CheckRuleSetRequest) ProtoMessage() {}
 
 func (x *CheckRuleSetRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_splitroute_v1_supervisor_proto_msgTypes[56]
+	mi := &file_splitroute_v1_supervisor_proto_msgTypes[62]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3938,7 +4444,7 @@ func (x *CheckRuleSetRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CheckRuleSetRequest.ProtoReflect.Descriptor instead.
 func (*CheckRuleSetRequest) Descriptor() ([]byte, []int) {
-	return file_splitroute_v1_supervisor_proto_rawDescGZIP(), []int{56}
+	return file_splitroute_v1_supervisor_proto_rawDescGZIP(), []int{62}
 }
 
 func (x *CheckRuleSetRequest) GetData() []byte {
@@ -3958,7 +4464,7 @@ type RuleSetInfo struct {
 
 func (x *RuleSetInfo) Reset() {
 	*x = RuleSetInfo{}
-	mi := &file_splitroute_v1_supervisor_proto_msgTypes[57]
+	mi := &file_splitroute_v1_supervisor_proto_msgTypes[63]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3970,7 +4476,7 @@ func (x *RuleSetInfo) String() string {
 func (*RuleSetInfo) ProtoMessage() {}
 
 func (x *RuleSetInfo) ProtoReflect() protoreflect.Message {
-	mi := &file_splitroute_v1_supervisor_proto_msgTypes[57]
+	mi := &file_splitroute_v1_supervisor_proto_msgTypes[63]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3983,7 +4489,7 @@ func (x *RuleSetInfo) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RuleSetInfo.ProtoReflect.Descriptor instead.
 func (*RuleSetInfo) Descriptor() ([]byte, []int) {
-	return file_splitroute_v1_supervisor_proto_rawDescGZIP(), []int{57}
+	return file_splitroute_v1_supervisor_proto_rawDescGZIP(), []int{63}
 }
 
 func (x *RuleSetInfo) GetData() []byte {
@@ -4009,7 +4515,7 @@ type CanonEntriesRequest struct {
 
 func (x *CanonEntriesRequest) Reset() {
 	*x = CanonEntriesRequest{}
-	mi := &file_splitroute_v1_supervisor_proto_msgTypes[58]
+	mi := &file_splitroute_v1_supervisor_proto_msgTypes[64]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4021,7 +4527,7 @@ func (x *CanonEntriesRequest) String() string {
 func (*CanonEntriesRequest) ProtoMessage() {}
 
 func (x *CanonEntriesRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_splitroute_v1_supervisor_proto_msgTypes[58]
+	mi := &file_splitroute_v1_supervisor_proto_msgTypes[64]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4034,7 +4540,7 @@ func (x *CanonEntriesRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CanonEntriesRequest.ProtoReflect.Descriptor instead.
 func (*CanonEntriesRequest) Descriptor() ([]byte, []int) {
-	return file_splitroute_v1_supervisor_proto_rawDescGZIP(), []int{58}
+	return file_splitroute_v1_supervisor_proto_rawDescGZIP(), []int{64}
 }
 
 func (x *CanonEntriesRequest) GetLines() []string {
@@ -4053,7 +4559,7 @@ type CanonEntriesResponse struct {
 
 func (x *CanonEntriesResponse) Reset() {
 	*x = CanonEntriesResponse{}
-	mi := &file_splitroute_v1_supervisor_proto_msgTypes[59]
+	mi := &file_splitroute_v1_supervisor_proto_msgTypes[65]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4065,7 +4571,7 @@ func (x *CanonEntriesResponse) String() string {
 func (*CanonEntriesResponse) ProtoMessage() {}
 
 func (x *CanonEntriesResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_splitroute_v1_supervisor_proto_msgTypes[59]
+	mi := &file_splitroute_v1_supervisor_proto_msgTypes[65]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4078,7 +4584,7 @@ func (x *CanonEntriesResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CanonEntriesResponse.ProtoReflect.Descriptor instead.
 func (*CanonEntriesResponse) Descriptor() ([]byte, []int) {
-	return file_splitroute_v1_supervisor_proto_rawDescGZIP(), []int{59}
+	return file_splitroute_v1_supervisor_proto_rawDescGZIP(), []int{65}
 }
 
 func (x *CanonEntriesResponse) GetCanon() []*Canon {
@@ -4099,7 +4605,7 @@ type Canon struct {
 
 func (x *Canon) Reset() {
 	*x = Canon{}
-	mi := &file_splitroute_v1_supervisor_proto_msgTypes[60]
+	mi := &file_splitroute_v1_supervisor_proto_msgTypes[66]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4111,7 +4617,7 @@ func (x *Canon) String() string {
 func (*Canon) ProtoMessage() {}
 
 func (x *Canon) ProtoReflect() protoreflect.Message {
-	mi := &file_splitroute_v1_supervisor_proto_msgTypes[60]
+	mi := &file_splitroute_v1_supervisor_proto_msgTypes[66]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4124,7 +4630,7 @@ func (x *Canon) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Canon.ProtoReflect.Descriptor instead.
 func (*Canon) Descriptor() ([]byte, []int) {
-	return file_splitroute_v1_supervisor_proto_rawDescGZIP(), []int{60}
+	return file_splitroute_v1_supervisor_proto_rawDescGZIP(), []int{66}
 }
 
 func (x *Canon) GetLine() string {
@@ -4156,7 +4662,7 @@ type WatchRequest struct {
 
 func (x *WatchRequest) Reset() {
 	*x = WatchRequest{}
-	mi := &file_splitroute_v1_supervisor_proto_msgTypes[61]
+	mi := &file_splitroute_v1_supervisor_proto_msgTypes[67]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4168,7 +4674,7 @@ func (x *WatchRequest) String() string {
 func (*WatchRequest) ProtoMessage() {}
 
 func (x *WatchRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_splitroute_v1_supervisor_proto_msgTypes[61]
+	mi := &file_splitroute_v1_supervisor_proto_msgTypes[67]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4181,7 +4687,7 @@ func (x *WatchRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use WatchRequest.ProtoReflect.Descriptor instead.
 func (*WatchRequest) Descriptor() ([]byte, []int) {
-	return file_splitroute_v1_supervisor_proto_rawDescGZIP(), []int{61}
+	return file_splitroute_v1_supervisor_proto_rawDescGZIP(), []int{67}
 }
 
 type WatchEvent struct {
@@ -4199,7 +4705,7 @@ type WatchEvent struct {
 
 func (x *WatchEvent) Reset() {
 	*x = WatchEvent{}
-	mi := &file_splitroute_v1_supervisor_proto_msgTypes[62]
+	mi := &file_splitroute_v1_supervisor_proto_msgTypes[68]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4211,7 +4717,7 @@ func (x *WatchEvent) String() string {
 func (*WatchEvent) ProtoMessage() {}
 
 func (x *WatchEvent) ProtoReflect() protoreflect.Message {
-	mi := &file_splitroute_v1_supervisor_proto_msgTypes[62]
+	mi := &file_splitroute_v1_supervisor_proto_msgTypes[68]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4224,7 +4730,7 @@ func (x *WatchEvent) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use WatchEvent.ProtoReflect.Descriptor instead.
 func (*WatchEvent) Descriptor() ([]byte, []int) {
-	return file_splitroute_v1_supervisor_proto_rawDescGZIP(), []int{62}
+	return file_splitroute_v1_supervisor_proto_rawDescGZIP(), []int{68}
 }
 
 func (x *WatchEvent) GetEvent() isWatchEvent_Event {
@@ -4309,7 +4815,7 @@ type AutoTest struct {
 
 func (x *AutoTest) Reset() {
 	*x = AutoTest{}
-	mi := &file_splitroute_v1_supervisor_proto_msgTypes[63]
+	mi := &file_splitroute_v1_supervisor_proto_msgTypes[69]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4321,7 +4827,7 @@ func (x *AutoTest) String() string {
 func (*AutoTest) ProtoMessage() {}
 
 func (x *AutoTest) ProtoReflect() protoreflect.Message {
-	mi := &file_splitroute_v1_supervisor_proto_msgTypes[63]
+	mi := &file_splitroute_v1_supervisor_proto_msgTypes[69]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4334,7 +4840,7 @@ func (x *AutoTest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AutoTest.ProtoReflect.Descriptor instead.
 func (*AutoTest) Descriptor() ([]byte, []int) {
-	return file_splitroute_v1_supervisor_proto_rawDescGZIP(), []int{63}
+	return file_splitroute_v1_supervisor_proto_rawDescGZIP(), []int{69}
 }
 
 func (x *AutoTest) GetId() string {
@@ -4366,7 +4872,7 @@ type Heartbeat struct {
 
 func (x *Heartbeat) Reset() {
 	*x = Heartbeat{}
-	mi := &file_splitroute_v1_supervisor_proto_msgTypes[64]
+	mi := &file_splitroute_v1_supervisor_proto_msgTypes[70]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4378,7 +4884,7 @@ func (x *Heartbeat) String() string {
 func (*Heartbeat) ProtoMessage() {}
 
 func (x *Heartbeat) ProtoReflect() protoreflect.Message {
-	mi := &file_splitroute_v1_supervisor_proto_msgTypes[64]
+	mi := &file_splitroute_v1_supervisor_proto_msgTypes[70]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4391,7 +4897,7 @@ func (x *Heartbeat) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Heartbeat.ProtoReflect.Descriptor instead.
 func (*Heartbeat) Descriptor() ([]byte, []int) {
-	return file_splitroute_v1_supervisor_proto_rawDescGZIP(), []int{64}
+	return file_splitroute_v1_supervisor_proto_rawDescGZIP(), []int{70}
 }
 
 // The same fields as TestRequest.
@@ -4407,7 +4913,7 @@ type TestStreamRequest struct {
 
 func (x *TestStreamRequest) Reset() {
 	*x = TestStreamRequest{}
-	mi := &file_splitroute_v1_supervisor_proto_msgTypes[65]
+	mi := &file_splitroute_v1_supervisor_proto_msgTypes[71]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4419,7 +4925,7 @@ func (x *TestStreamRequest) String() string {
 func (*TestStreamRequest) ProtoMessage() {}
 
 func (x *TestStreamRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_splitroute_v1_supervisor_proto_msgTypes[65]
+	mi := &file_splitroute_v1_supervisor_proto_msgTypes[71]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4432,7 +4938,7 @@ func (x *TestStreamRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TestStreamRequest.ProtoReflect.Descriptor instead.
 func (*TestStreamRequest) Descriptor() ([]byte, []int) {
-	return file_splitroute_v1_supervisor_proto_rawDescGZIP(), []int{65}
+	return file_splitroute_v1_supervisor_proto_rawDescGZIP(), []int{71}
 }
 
 func (x *TestStreamRequest) GetIds() []string {
@@ -4473,7 +4979,7 @@ type TestEvent struct {
 
 func (x *TestEvent) Reset() {
 	*x = TestEvent{}
-	mi := &file_splitroute_v1_supervisor_proto_msgTypes[66]
+	mi := &file_splitroute_v1_supervisor_proto_msgTypes[72]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4485,7 +4991,7 @@ func (x *TestEvent) String() string {
 func (*TestEvent) ProtoMessage() {}
 
 func (x *TestEvent) ProtoReflect() protoreflect.Message {
-	mi := &file_splitroute_v1_supervisor_proto_msgTypes[66]
+	mi := &file_splitroute_v1_supervisor_proto_msgTypes[72]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4498,7 +5004,7 @@ func (x *TestEvent) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TestEvent.ProtoReflect.Descriptor instead.
 func (*TestEvent) Descriptor() ([]byte, []int) {
-	return file_splitroute_v1_supervisor_proto_rawDescGZIP(), []int{66}
+	return file_splitroute_v1_supervisor_proto_rawDescGZIP(), []int{72}
 }
 
 func (x *TestEvent) GetId() string {
@@ -4802,13 +5308,61 @@ const file_splitroute_v1_supervisor_proto_rawDesc = "" +
 	"\fLogsResponse\x12\x14\n" +
 	"\x05lines\x18\x01 \x03(\tR\x05lines\"(\n" +
 	"\x10RouteTestRequest\x12\x14\n" +
-	"\x05query\x18\x01 \x01(\tR\x05query\"{\n" +
+	"\x05query\x18\x01 \x01(\tR\x05query\"\xb5\x01\n" +
 	"\vRouteResult\x12\x12\n" +
 	"\x04kind\x18\x01 \x01(\tR\x04kind\x12\x12\n" +
 	"\x04list\x18\x02 \x01(\tR\x04list\x12\x16\n" +
 	"\x06action\x18\x03 \x01(\tR\x06action\x12\x16\n" +
 	"\x06tunnel\x18\x04 \x01(\tR\x06tunnel\x12\x14\n" +
-	"\x05notes\x18\x05 \x03(\tR\x05notes\"\x0f\n" +
+	"\x05notes\x18\x05 \x03(\tR\x05notes\x12\x18\n" +
+	"\aaddress\x18\x06 \x01(\tR\aaddress\x12\x1e\n" +
+	"\n" +
+	"unresolved\x18\a \x01(\tR\n" +
+	"unresolved\"<\n" +
+	"\x12ConnectionsRequest\x12&\n" +
+	"\x0fclosed_since_ms\x18\x01 \x01(\x03R\rclosedSinceMs\"\xbc\x01\n" +
+	"\x13ConnectionsResponse\x12\x18\n" +
+	"\arunning\x18\x01 \x01(\bR\arunning\x12\x15\n" +
+	"\x06now_ms\x18\x02 \x01(\x03R\x05nowMs\x12;\n" +
+	"\vconnections\x18\x03 \x03(\v2\x19.splitroute.v1.ConnectionR\vconnections\x127\n" +
+	"\ablocked\x18\x04 \x03(\v2\x1d.splitroute.v1.BlockedRequestR\ablocked\"\x80\x02\n" +
+	"\x0eBlockedRequest\x12\x0e\n" +
+	"\x02id\x18\x01 \x01(\tR\x02id\x12\x18\n" +
+	"\anetwork\x18\x02 \x01(\tR\anetwork\x12\x12\n" +
+	"\x04host\x18\x03 \x01(\tR\x04host\x12\x18\n" +
+	"\aaddress\x18\x04 \x01(\tR\aaddress\x12\x12\n" +
+	"\x04port\x18\x05 \x01(\rR\x04port\x12\x10\n" +
+	"\x03app\x18\x06 \x01(\tR\x03app\x12\x12\n" +
+	"\x04rule\x18\a \x01(\tR\x04rule\x12\x12\n" +
+	"\x04list\x18\b \x01(\tR\x04list\x12\x14\n" +
+	"\x05count\x18\t \x01(\x03R\x05count\x12\x19\n" +
+	"\bfirst_ms\x18\n" +
+	" \x01(\x03R\afirstMs\x12\x17\n" +
+	"\alast_ms\x18\v \x01(\x03R\x06lastMs\"\x8e\x03\n" +
+	"\n" +
+	"Connection\x12\x0e\n" +
+	"\x02id\x18\x01 \x01(\tR\x02id\x12\x18\n" +
+	"\anetwork\x18\x02 \x01(\tR\anetwork\x12\x12\n" +
+	"\x04host\x18\x03 \x01(\tR\x04host\x12\x18\n" +
+	"\aaddress\x18\x04 \x01(\tR\aaddress\x12\x12\n" +
+	"\x04port\x18\x05 \x01(\rR\x04port\x12\x16\n" +
+	"\x06source\x18\x06 \x01(\tR\x06source\x12\x10\n" +
+	"\x03app\x18\a \x01(\tR\x03app\x12\x1a\n" +
+	"\bprotocol\x18\b \x01(\tR\bprotocol\x12\x12\n" +
+	"\x04rule\x18\t \x01(\tR\x04rule\x12\x12\n" +
+	"\x04list\x18\n" +
+	" \x01(\tR\x04list\x12\x16\n" +
+	"\x06direct\x18\v \x01(\bR\x06direct\x12\x16\n" +
+	"\x06tunnel\x18\f \x01(\tR\x06tunnel\x12\x16\n" +
+	"\x06pooled\x18\r \x01(\bR\x06pooled\x12\x0e\n" +
+	"\x02up\x18\x0e \x01(\x03R\x02up\x12\x12\n" +
+	"\x04down\x18\x0f \x01(\x03R\x04down\x12\x1d\n" +
+	"\n" +
+	"started_ms\x18\x10 \x01(\x03R\tstartedMs\x12\x1b\n" +
+	"\tclosed_ms\x18\x11 \x01(\x03R\bclosedMs\"+\n" +
+	"\x17CloseConnectionsRequest\x12\x10\n" +
+	"\x03ids\x18\x01 \x03(\tR\x03ids\"\x1a\n" +
+	"\x18CloseConnectionsResponse\"\x0f\n" +
 	"\rExitIpRequest\"V\n" +
 	"\x0eExitIpResponse\x12\x0e\n" +
 	"\x02ip\x18\x01 \x01(\tR\x02ip\x12\x18\n" +
@@ -4891,7 +5445,7 @@ const file_splitroute_v1_supervisor_proto_rawDesc = "" +
 	"timeout_ms\x18\x04 \x01(\x05R\ttimeoutMs\"N\n" +
 	"\tTestEvent\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x121\n" +
-	"\x06result\x18\x02 \x01(\v2\x19.splitroute.v1.TestResultR\x06result2\xc9\a\n" +
+	"\x06result\x18\x02 \x01(\v2\x19.splitroute.v1.TestResultR\x06result2\x84\t\n" +
 	"\n" +
 	"Supervisor\x12E\n" +
 	"\x06Status\x12\x1c.splitroute.v1.StatusRequest\x1a\x1d.splitroute.v1.StatusResponse\x12B\n" +
@@ -4901,7 +5455,9 @@ const file_splitroute_v1_supervisor_proto_rawDesc = "" +
 	"\x0fServerCountries\x12%.splitroute.v1.ServerCountriesRequest\x1a&.splitroute.v1.ServerCountriesResponse\x12H\n" +
 	"\aTraffic\x12\x1d.splitroute.v1.TrafficRequest\x1a\x1e.splitroute.v1.TrafficResponse\x12?\n" +
 	"\x04Logs\x12\x1a.splitroute.v1.LogsRequest\x1a\x1b.splitroute.v1.LogsResponse\x12H\n" +
-	"\tRouteTest\x12\x1f.splitroute.v1.RouteTestRequest\x1a\x1a.splitroute.v1.RouteResult\x12E\n" +
+	"\tRouteTest\x12\x1f.splitroute.v1.RouteTestRequest\x1a\x1a.splitroute.v1.RouteResult\x12T\n" +
+	"\vConnections\x12!.splitroute.v1.ConnectionsRequest\x1a\".splitroute.v1.ConnectionsResponse\x12c\n" +
+	"\x10CloseConnections\x12&.splitroute.v1.CloseConnectionsRequest\x1a'.splitroute.v1.CloseConnectionsResponse\x12E\n" +
 	"\x06ExitIp\x12\x1c.splitroute.v1.ExitIpRequest\x1a\x1d.splitroute.v1.ExitIpResponse\x12Q\n" +
 	"\n" +
 	"RunLatency\x12 .splitroute.v1.RunLatencyRequest\x1a!.splitroute.v1.RunLatencyResponse\x12H\n" +
@@ -4931,82 +5487,88 @@ func file_splitroute_v1_supervisor_proto_rawDescGZIP() []byte {
 	return file_splitroute_v1_supervisor_proto_rawDescData
 }
 
-var file_splitroute_v1_supervisor_proto_msgTypes = make([]protoimpl.MessageInfo, 73)
+var file_splitroute_v1_supervisor_proto_msgTypes = make([]protoimpl.MessageInfo, 79)
 var file_splitroute_v1_supervisor_proto_goTypes = []any{
-	(*ApplyRequest)(nil),            // 0: splitroute.v1.ApplyRequest
-	(*ApplyResponse)(nil),           // 1: splitroute.v1.ApplyResponse
-	(*Snapshot)(nil),                // 2: splitroute.v1.Snapshot
-	(*FinalSpec)(nil),               // 3: splitroute.v1.FinalSpec
-	(*DnsSpec)(nil),                 // 4: splitroute.v1.DnsSpec
-	(*DnsResolver)(nil),             // 5: splitroute.v1.DnsResolver
-	(*AutoSpec)(nil),                // 6: splitroute.v1.AutoSpec
-	(*ProxySpec)(nil),               // 7: splitroute.v1.ProxySpec
-	(*TunSpec)(nil),                 // 8: splitroute.v1.TunSpec
-	(*TunnelSpec)(nil),              // 9: splitroute.v1.TunnelSpec
-	(*ListSpec)(nil),                // 10: splitroute.v1.ListSpec
-	(*RuleSpec)(nil),                // 11: splitroute.v1.RuleSpec
-	(*StatusRequest)(nil),           // 12: splitroute.v1.StatusRequest
-	(*StatusResponse)(nil),          // 13: splitroute.v1.StatusResponse
-	(*ExitInfo)(nil),                // 14: splitroute.v1.ExitInfo
-	(*ExitStatus)(nil),              // 15: splitroute.v1.ExitStatus
-	(*TestRecord)(nil),              // 16: splitroute.v1.TestRecord
-	(*LatencySpec)(nil),             // 17: splitroute.v1.LatencySpec
-	(*LatencyStatus)(nil),           // 18: splitroute.v1.LatencyStatus
-	(*RunLatencyRequest)(nil),       // 19: splitroute.v1.RunLatencyRequest
-	(*RunLatencyResponse)(nil),      // 20: splitroute.v1.RunLatencyResponse
-	(*AutoStatus)(nil),              // 21: splitroute.v1.AutoStatus
-	(*TunnelStatus)(nil),            // 22: splitroute.v1.TunnelStatus
-	(*ListCount)(nil),               // 23: splitroute.v1.ListCount
-	(*KillSwitchStatus)(nil),        // 24: splitroute.v1.KillSwitchStatus
-	(*AnswerRequest)(nil),           // 25: splitroute.v1.AnswerRequest
-	(*AnswerResponse)(nil),          // 26: splitroute.v1.AnswerResponse
-	(*TestRequest)(nil),             // 27: splitroute.v1.TestRequest
-	(*TestResponse)(nil),            // 28: splitroute.v1.TestResponse
-	(*TestResult)(nil),              // 29: splitroute.v1.TestResult
-	(*ServerCountriesRequest)(nil),  // 30: splitroute.v1.ServerCountriesRequest
-	(*ServerCountriesResponse)(nil), // 31: splitroute.v1.ServerCountriesResponse
-	(*TrafficRequest)(nil),          // 32: splitroute.v1.TrafficRequest
-	(*TrafficResponse)(nil),         // 33: splitroute.v1.TrafficResponse
-	(*TrafficBucket)(nil),           // 34: splitroute.v1.TrafficBucket
-	(*TrafficSession)(nil),          // 35: splitroute.v1.TrafficSession
-	(*SpeedSample)(nil),             // 36: splitroute.v1.SpeedSample
-	(*LogsRequest)(nil),             // 37: splitroute.v1.LogsRequest
-	(*LogsResponse)(nil),            // 38: splitroute.v1.LogsResponse
-	(*RouteTestRequest)(nil),        // 39: splitroute.v1.RouteTestRequest
-	(*RouteResult)(nil),             // 40: splitroute.v1.RouteResult
-	(*ExitIpRequest)(nil),           // 41: splitroute.v1.ExitIpRequest
-	(*ExitIpResponse)(nil),          // 42: splitroute.v1.ExitIpResponse
-	(*RestartRequest)(nil),          // 43: splitroute.v1.RestartRequest
-	(*RestartResponse)(nil),         // 44: splitroute.v1.RestartResponse
-	(*Usage)(nil),                   // 45: splitroute.v1.Usage
-	(*CheckProfileRequest)(nil),     // 46: splitroute.v1.CheckProfileRequest
-	(*TunnelCheck)(nil),             // 47: splitroute.v1.TunnelCheck
-	(*ParseLinksRequest)(nil),       // 48: splitroute.v1.ParseLinksRequest
-	(*Nodes)(nil),                   // 49: splitroute.v1.Nodes
-	(*Node)(nil),                    // 50: splitroute.v1.Node
-	(*Skipped)(nil),                 // 51: splitroute.v1.Skipped
-	(*ParseEntriesRequest)(nil),     // 52: splitroute.v1.ParseEntriesRequest
-	(*Entries)(nil),                 // 53: splitroute.v1.Entries
-	(*CheckRulesRequest)(nil),       // 54: splitroute.v1.CheckRulesRequest
-	(*CheckRulesResponse)(nil),      // 55: splitroute.v1.CheckRulesResponse
-	(*CheckRuleSetRequest)(nil),     // 56: splitroute.v1.CheckRuleSetRequest
-	(*RuleSetInfo)(nil),             // 57: splitroute.v1.RuleSetInfo
-	(*CanonEntriesRequest)(nil),     // 58: splitroute.v1.CanonEntriesRequest
-	(*CanonEntriesResponse)(nil),    // 59: splitroute.v1.CanonEntriesResponse
-	(*Canon)(nil),                   // 60: splitroute.v1.Canon
-	(*WatchRequest)(nil),            // 61: splitroute.v1.WatchRequest
-	(*WatchEvent)(nil),              // 62: splitroute.v1.WatchEvent
-	(*AutoTest)(nil),                // 63: splitroute.v1.AutoTest
-	(*Heartbeat)(nil),               // 64: splitroute.v1.Heartbeat
-	(*TestStreamRequest)(nil),       // 65: splitroute.v1.TestStreamRequest
-	(*TestEvent)(nil),               // 66: splitroute.v1.TestEvent
-	nil,                             // 67: splitroute.v1.StatusResponse.TunnelsEntry
-	nil,                             // 68: splitroute.v1.StatusResponse.TestedEntry
-	nil,                             // 69: splitroute.v1.StatusResponse.ExitsEntry
-	nil,                             // 70: splitroute.v1.AutoStatus.ResultsEntry
-	nil,                             // 71: splitroute.v1.TestResponse.ResultsEntry
-	nil,                             // 72: splitroute.v1.ServerCountriesResponse.CountriesEntry
-	(*timestamppb.Timestamp)(nil),   // 73: google.protobuf.Timestamp
+	(*ApplyRequest)(nil),             // 0: splitroute.v1.ApplyRequest
+	(*ApplyResponse)(nil),            // 1: splitroute.v1.ApplyResponse
+	(*Snapshot)(nil),                 // 2: splitroute.v1.Snapshot
+	(*FinalSpec)(nil),                // 3: splitroute.v1.FinalSpec
+	(*DnsSpec)(nil),                  // 4: splitroute.v1.DnsSpec
+	(*DnsResolver)(nil),              // 5: splitroute.v1.DnsResolver
+	(*AutoSpec)(nil),                 // 6: splitroute.v1.AutoSpec
+	(*ProxySpec)(nil),                // 7: splitroute.v1.ProxySpec
+	(*TunSpec)(nil),                  // 8: splitroute.v1.TunSpec
+	(*TunnelSpec)(nil),               // 9: splitroute.v1.TunnelSpec
+	(*ListSpec)(nil),                 // 10: splitroute.v1.ListSpec
+	(*RuleSpec)(nil),                 // 11: splitroute.v1.RuleSpec
+	(*StatusRequest)(nil),            // 12: splitroute.v1.StatusRequest
+	(*StatusResponse)(nil),           // 13: splitroute.v1.StatusResponse
+	(*ExitInfo)(nil),                 // 14: splitroute.v1.ExitInfo
+	(*ExitStatus)(nil),               // 15: splitroute.v1.ExitStatus
+	(*TestRecord)(nil),               // 16: splitroute.v1.TestRecord
+	(*LatencySpec)(nil),              // 17: splitroute.v1.LatencySpec
+	(*LatencyStatus)(nil),            // 18: splitroute.v1.LatencyStatus
+	(*RunLatencyRequest)(nil),        // 19: splitroute.v1.RunLatencyRequest
+	(*RunLatencyResponse)(nil),       // 20: splitroute.v1.RunLatencyResponse
+	(*AutoStatus)(nil),               // 21: splitroute.v1.AutoStatus
+	(*TunnelStatus)(nil),             // 22: splitroute.v1.TunnelStatus
+	(*ListCount)(nil),                // 23: splitroute.v1.ListCount
+	(*KillSwitchStatus)(nil),         // 24: splitroute.v1.KillSwitchStatus
+	(*AnswerRequest)(nil),            // 25: splitroute.v1.AnswerRequest
+	(*AnswerResponse)(nil),           // 26: splitroute.v1.AnswerResponse
+	(*TestRequest)(nil),              // 27: splitroute.v1.TestRequest
+	(*TestResponse)(nil),             // 28: splitroute.v1.TestResponse
+	(*TestResult)(nil),               // 29: splitroute.v1.TestResult
+	(*ServerCountriesRequest)(nil),   // 30: splitroute.v1.ServerCountriesRequest
+	(*ServerCountriesResponse)(nil),  // 31: splitroute.v1.ServerCountriesResponse
+	(*TrafficRequest)(nil),           // 32: splitroute.v1.TrafficRequest
+	(*TrafficResponse)(nil),          // 33: splitroute.v1.TrafficResponse
+	(*TrafficBucket)(nil),            // 34: splitroute.v1.TrafficBucket
+	(*TrafficSession)(nil),           // 35: splitroute.v1.TrafficSession
+	(*SpeedSample)(nil),              // 36: splitroute.v1.SpeedSample
+	(*LogsRequest)(nil),              // 37: splitroute.v1.LogsRequest
+	(*LogsResponse)(nil),             // 38: splitroute.v1.LogsResponse
+	(*RouteTestRequest)(nil),         // 39: splitroute.v1.RouteTestRequest
+	(*RouteResult)(nil),              // 40: splitroute.v1.RouteResult
+	(*ConnectionsRequest)(nil),       // 41: splitroute.v1.ConnectionsRequest
+	(*ConnectionsResponse)(nil),      // 42: splitroute.v1.ConnectionsResponse
+	(*BlockedRequest)(nil),           // 43: splitroute.v1.BlockedRequest
+	(*Connection)(nil),               // 44: splitroute.v1.Connection
+	(*CloseConnectionsRequest)(nil),  // 45: splitroute.v1.CloseConnectionsRequest
+	(*CloseConnectionsResponse)(nil), // 46: splitroute.v1.CloseConnectionsResponse
+	(*ExitIpRequest)(nil),            // 47: splitroute.v1.ExitIpRequest
+	(*ExitIpResponse)(nil),           // 48: splitroute.v1.ExitIpResponse
+	(*RestartRequest)(nil),           // 49: splitroute.v1.RestartRequest
+	(*RestartResponse)(nil),          // 50: splitroute.v1.RestartResponse
+	(*Usage)(nil),                    // 51: splitroute.v1.Usage
+	(*CheckProfileRequest)(nil),      // 52: splitroute.v1.CheckProfileRequest
+	(*TunnelCheck)(nil),              // 53: splitroute.v1.TunnelCheck
+	(*ParseLinksRequest)(nil),        // 54: splitroute.v1.ParseLinksRequest
+	(*Nodes)(nil),                    // 55: splitroute.v1.Nodes
+	(*Node)(nil),                     // 56: splitroute.v1.Node
+	(*Skipped)(nil),                  // 57: splitroute.v1.Skipped
+	(*ParseEntriesRequest)(nil),      // 58: splitroute.v1.ParseEntriesRequest
+	(*Entries)(nil),                  // 59: splitroute.v1.Entries
+	(*CheckRulesRequest)(nil),        // 60: splitroute.v1.CheckRulesRequest
+	(*CheckRulesResponse)(nil),       // 61: splitroute.v1.CheckRulesResponse
+	(*CheckRuleSetRequest)(nil),      // 62: splitroute.v1.CheckRuleSetRequest
+	(*RuleSetInfo)(nil),              // 63: splitroute.v1.RuleSetInfo
+	(*CanonEntriesRequest)(nil),      // 64: splitroute.v1.CanonEntriesRequest
+	(*CanonEntriesResponse)(nil),     // 65: splitroute.v1.CanonEntriesResponse
+	(*Canon)(nil),                    // 66: splitroute.v1.Canon
+	(*WatchRequest)(nil),             // 67: splitroute.v1.WatchRequest
+	(*WatchEvent)(nil),               // 68: splitroute.v1.WatchEvent
+	(*AutoTest)(nil),                 // 69: splitroute.v1.AutoTest
+	(*Heartbeat)(nil),                // 70: splitroute.v1.Heartbeat
+	(*TestStreamRequest)(nil),        // 71: splitroute.v1.TestStreamRequest
+	(*TestEvent)(nil),                // 72: splitroute.v1.TestEvent
+	nil,                              // 73: splitroute.v1.StatusResponse.TunnelsEntry
+	nil,                              // 74: splitroute.v1.StatusResponse.TestedEntry
+	nil,                              // 75: splitroute.v1.StatusResponse.ExitsEntry
+	nil,                              // 76: splitroute.v1.AutoStatus.ResultsEntry
+	nil,                              // 77: splitroute.v1.TestResponse.ResultsEntry
+	nil,                              // 78: splitroute.v1.ServerCountriesResponse.CountriesEntry
+	(*timestamppb.Timestamp)(nil),    // 79: google.protobuf.Timestamp
 }
 var file_splitroute_v1_supervisor_proto_depIdxs = []int32{
 	2,  // 0: splitroute.v1.ApplyRequest.snapshot:type_name -> splitroute.v1.Snapshot
@@ -5021,79 +5583,85 @@ var file_splitroute_v1_supervisor_proto_depIdxs = []int32{
 	5,  // 9: splitroute.v1.DnsSpec.fallback:type_name -> splitroute.v1.DnsResolver
 	5,  // 10: splitroute.v1.DnsSpec.direct:type_name -> splitroute.v1.DnsResolver
 	11, // 11: splitroute.v1.ListSpec.rules:type_name -> splitroute.v1.RuleSpec
-	67, // 12: splitroute.v1.StatusResponse.tunnels:type_name -> splitroute.v1.StatusResponse.TunnelsEntry
+	73, // 12: splitroute.v1.StatusResponse.tunnels:type_name -> splitroute.v1.StatusResponse.TunnelsEntry
 	23, // 13: splitroute.v1.StatusResponse.lists:type_name -> splitroute.v1.ListCount
-	73, // 14: splitroute.v1.StatusResponse.applied_at:type_name -> google.protobuf.Timestamp
+	79, // 14: splitroute.v1.StatusResponse.applied_at:type_name -> google.protobuf.Timestamp
 	24, // 15: splitroute.v1.StatusResponse.kill_switch:type_name -> splitroute.v1.KillSwitchStatus
 	21, // 16: splitroute.v1.StatusResponse.auto:type_name -> splitroute.v1.AutoStatus
-	68, // 17: splitroute.v1.StatusResponse.tested:type_name -> splitroute.v1.StatusResponse.TestedEntry
+	74, // 17: splitroute.v1.StatusResponse.tested:type_name -> splitroute.v1.StatusResponse.TestedEntry
 	18, // 18: splitroute.v1.StatusResponse.latency:type_name -> splitroute.v1.LatencyStatus
-	69, // 19: splitroute.v1.StatusResponse.exits:type_name -> splitroute.v1.StatusResponse.ExitsEntry
+	75, // 19: splitroute.v1.StatusResponse.exits:type_name -> splitroute.v1.StatusResponse.ExitsEntry
 	15, // 20: splitroute.v1.StatusResponse.exit:type_name -> splitroute.v1.ExitStatus
-	70, // 21: splitroute.v1.AutoStatus.results:type_name -> splitroute.v1.AutoStatus.ResultsEntry
-	73, // 22: splitroute.v1.TunnelStatus.since:type_name -> google.protobuf.Timestamp
-	71, // 23: splitroute.v1.TestResponse.results:type_name -> splitroute.v1.TestResponse.ResultsEntry
-	72, // 24: splitroute.v1.ServerCountriesResponse.countries:type_name -> splitroute.v1.ServerCountriesResponse.CountriesEntry
+	76, // 21: splitroute.v1.AutoStatus.results:type_name -> splitroute.v1.AutoStatus.ResultsEntry
+	79, // 22: splitroute.v1.TunnelStatus.since:type_name -> google.protobuf.Timestamp
+	77, // 23: splitroute.v1.TestResponse.results:type_name -> splitroute.v1.TestResponse.ResultsEntry
+	78, // 24: splitroute.v1.ServerCountriesResponse.countries:type_name -> splitroute.v1.ServerCountriesResponse.CountriesEntry
 	34, // 25: splitroute.v1.TrafficResponse.buckets:type_name -> splitroute.v1.TrafficBucket
 	36, // 26: splitroute.v1.TrafficResponse.speeds:type_name -> splitroute.v1.SpeedSample
 	35, // 27: splitroute.v1.TrafficResponse.session:type_name -> splitroute.v1.TrafficSession
-	50, // 28: splitroute.v1.Nodes.nodes:type_name -> splitroute.v1.Node
-	51, // 29: splitroute.v1.Nodes.skipped:type_name -> splitroute.v1.Skipped
-	11, // 30: splitroute.v1.CheckRulesRequest.rules:type_name -> splitroute.v1.RuleSpec
-	60, // 31: splitroute.v1.CanonEntriesResponse.canon:type_name -> splitroute.v1.Canon
-	13, // 32: splitroute.v1.WatchEvent.status:type_name -> splitroute.v1.StatusResponse
-	36, // 33: splitroute.v1.WatchEvent.speed:type_name -> splitroute.v1.SpeedSample
-	64, // 34: splitroute.v1.WatchEvent.heartbeat:type_name -> splitroute.v1.Heartbeat
-	63, // 35: splitroute.v1.WatchEvent.auto_test:type_name -> splitroute.v1.AutoTest
-	29, // 36: splitroute.v1.AutoTest.result:type_name -> splitroute.v1.TestResult
-	29, // 37: splitroute.v1.TestEvent.result:type_name -> splitroute.v1.TestResult
-	22, // 38: splitroute.v1.StatusResponse.TunnelsEntry.value:type_name -> splitroute.v1.TunnelStatus
-	16, // 39: splitroute.v1.StatusResponse.TestedEntry.value:type_name -> splitroute.v1.TestRecord
-	14, // 40: splitroute.v1.StatusResponse.ExitsEntry.value:type_name -> splitroute.v1.ExitInfo
-	29, // 41: splitroute.v1.TestResponse.ResultsEntry.value:type_name -> splitroute.v1.TestResult
-	12, // 42: splitroute.v1.Supervisor.Status:input_type -> splitroute.v1.StatusRequest
-	0,  // 43: splitroute.v1.Supervisor.Apply:input_type -> splitroute.v1.ApplyRequest
-	25, // 44: splitroute.v1.Supervisor.Answer:input_type -> splitroute.v1.AnswerRequest
-	27, // 45: splitroute.v1.Supervisor.Test:input_type -> splitroute.v1.TestRequest
-	30, // 46: splitroute.v1.Supervisor.ServerCountries:input_type -> splitroute.v1.ServerCountriesRequest
-	32, // 47: splitroute.v1.Supervisor.Traffic:input_type -> splitroute.v1.TrafficRequest
-	37, // 48: splitroute.v1.Supervisor.Logs:input_type -> splitroute.v1.LogsRequest
-	39, // 49: splitroute.v1.Supervisor.RouteTest:input_type -> splitroute.v1.RouteTestRequest
-	41, // 50: splitroute.v1.Supervisor.ExitIp:input_type -> splitroute.v1.ExitIpRequest
-	19, // 51: splitroute.v1.Supervisor.RunLatency:input_type -> splitroute.v1.RunLatencyRequest
-	43, // 52: splitroute.v1.Supervisor.Restart:input_type -> splitroute.v1.RestartRequest
-	61, // 53: splitroute.v1.Supervisor.Watch:input_type -> splitroute.v1.WatchRequest
-	65, // 54: splitroute.v1.Supervisor.TestStream:input_type -> splitroute.v1.TestStreamRequest
-	46, // 55: splitroute.v1.Tools.CheckProfile:input_type -> splitroute.v1.CheckProfileRequest
-	48, // 56: splitroute.v1.Tools.ParseLinks:input_type -> splitroute.v1.ParseLinksRequest
-	52, // 57: splitroute.v1.Tools.ParseEntries:input_type -> splitroute.v1.ParseEntriesRequest
-	54, // 58: splitroute.v1.Tools.CheckRules:input_type -> splitroute.v1.CheckRulesRequest
-	56, // 59: splitroute.v1.Tools.CheckRuleSet:input_type -> splitroute.v1.CheckRuleSetRequest
-	58, // 60: splitroute.v1.Tools.CanonEntries:input_type -> splitroute.v1.CanonEntriesRequest
-	13, // 61: splitroute.v1.Supervisor.Status:output_type -> splitroute.v1.StatusResponse
-	1,  // 62: splitroute.v1.Supervisor.Apply:output_type -> splitroute.v1.ApplyResponse
-	26, // 63: splitroute.v1.Supervisor.Answer:output_type -> splitroute.v1.AnswerResponse
-	28, // 64: splitroute.v1.Supervisor.Test:output_type -> splitroute.v1.TestResponse
-	31, // 65: splitroute.v1.Supervisor.ServerCountries:output_type -> splitroute.v1.ServerCountriesResponse
-	33, // 66: splitroute.v1.Supervisor.Traffic:output_type -> splitroute.v1.TrafficResponse
-	38, // 67: splitroute.v1.Supervisor.Logs:output_type -> splitroute.v1.LogsResponse
-	40, // 68: splitroute.v1.Supervisor.RouteTest:output_type -> splitroute.v1.RouteResult
-	42, // 69: splitroute.v1.Supervisor.ExitIp:output_type -> splitroute.v1.ExitIpResponse
-	20, // 70: splitroute.v1.Supervisor.RunLatency:output_type -> splitroute.v1.RunLatencyResponse
-	44, // 71: splitroute.v1.Supervisor.Restart:output_type -> splitroute.v1.RestartResponse
-	62, // 72: splitroute.v1.Supervisor.Watch:output_type -> splitroute.v1.WatchEvent
-	66, // 73: splitroute.v1.Supervisor.TestStream:output_type -> splitroute.v1.TestEvent
-	47, // 74: splitroute.v1.Tools.CheckProfile:output_type -> splitroute.v1.TunnelCheck
-	49, // 75: splitroute.v1.Tools.ParseLinks:output_type -> splitroute.v1.Nodes
-	53, // 76: splitroute.v1.Tools.ParseEntries:output_type -> splitroute.v1.Entries
-	55, // 77: splitroute.v1.Tools.CheckRules:output_type -> splitroute.v1.CheckRulesResponse
-	57, // 78: splitroute.v1.Tools.CheckRuleSet:output_type -> splitroute.v1.RuleSetInfo
-	59, // 79: splitroute.v1.Tools.CanonEntries:output_type -> splitroute.v1.CanonEntriesResponse
-	61, // [61:80] is the sub-list for method output_type
-	42, // [42:61] is the sub-list for method input_type
-	42, // [42:42] is the sub-list for extension type_name
-	42, // [42:42] is the sub-list for extension extendee
-	0,  // [0:42] is the sub-list for field type_name
+	44, // 28: splitroute.v1.ConnectionsResponse.connections:type_name -> splitroute.v1.Connection
+	43, // 29: splitroute.v1.ConnectionsResponse.blocked:type_name -> splitroute.v1.BlockedRequest
+	56, // 30: splitroute.v1.Nodes.nodes:type_name -> splitroute.v1.Node
+	57, // 31: splitroute.v1.Nodes.skipped:type_name -> splitroute.v1.Skipped
+	11, // 32: splitroute.v1.CheckRulesRequest.rules:type_name -> splitroute.v1.RuleSpec
+	66, // 33: splitroute.v1.CanonEntriesResponse.canon:type_name -> splitroute.v1.Canon
+	13, // 34: splitroute.v1.WatchEvent.status:type_name -> splitroute.v1.StatusResponse
+	36, // 35: splitroute.v1.WatchEvent.speed:type_name -> splitroute.v1.SpeedSample
+	70, // 36: splitroute.v1.WatchEvent.heartbeat:type_name -> splitroute.v1.Heartbeat
+	69, // 37: splitroute.v1.WatchEvent.auto_test:type_name -> splitroute.v1.AutoTest
+	29, // 38: splitroute.v1.AutoTest.result:type_name -> splitroute.v1.TestResult
+	29, // 39: splitroute.v1.TestEvent.result:type_name -> splitroute.v1.TestResult
+	22, // 40: splitroute.v1.StatusResponse.TunnelsEntry.value:type_name -> splitroute.v1.TunnelStatus
+	16, // 41: splitroute.v1.StatusResponse.TestedEntry.value:type_name -> splitroute.v1.TestRecord
+	14, // 42: splitroute.v1.StatusResponse.ExitsEntry.value:type_name -> splitroute.v1.ExitInfo
+	29, // 43: splitroute.v1.TestResponse.ResultsEntry.value:type_name -> splitroute.v1.TestResult
+	12, // 44: splitroute.v1.Supervisor.Status:input_type -> splitroute.v1.StatusRequest
+	0,  // 45: splitroute.v1.Supervisor.Apply:input_type -> splitroute.v1.ApplyRequest
+	25, // 46: splitroute.v1.Supervisor.Answer:input_type -> splitroute.v1.AnswerRequest
+	27, // 47: splitroute.v1.Supervisor.Test:input_type -> splitroute.v1.TestRequest
+	30, // 48: splitroute.v1.Supervisor.ServerCountries:input_type -> splitroute.v1.ServerCountriesRequest
+	32, // 49: splitroute.v1.Supervisor.Traffic:input_type -> splitroute.v1.TrafficRequest
+	37, // 50: splitroute.v1.Supervisor.Logs:input_type -> splitroute.v1.LogsRequest
+	39, // 51: splitroute.v1.Supervisor.RouteTest:input_type -> splitroute.v1.RouteTestRequest
+	41, // 52: splitroute.v1.Supervisor.Connections:input_type -> splitroute.v1.ConnectionsRequest
+	45, // 53: splitroute.v1.Supervisor.CloseConnections:input_type -> splitroute.v1.CloseConnectionsRequest
+	47, // 54: splitroute.v1.Supervisor.ExitIp:input_type -> splitroute.v1.ExitIpRequest
+	19, // 55: splitroute.v1.Supervisor.RunLatency:input_type -> splitroute.v1.RunLatencyRequest
+	49, // 56: splitroute.v1.Supervisor.Restart:input_type -> splitroute.v1.RestartRequest
+	67, // 57: splitroute.v1.Supervisor.Watch:input_type -> splitroute.v1.WatchRequest
+	71, // 58: splitroute.v1.Supervisor.TestStream:input_type -> splitroute.v1.TestStreamRequest
+	52, // 59: splitroute.v1.Tools.CheckProfile:input_type -> splitroute.v1.CheckProfileRequest
+	54, // 60: splitroute.v1.Tools.ParseLinks:input_type -> splitroute.v1.ParseLinksRequest
+	58, // 61: splitroute.v1.Tools.ParseEntries:input_type -> splitroute.v1.ParseEntriesRequest
+	60, // 62: splitroute.v1.Tools.CheckRules:input_type -> splitroute.v1.CheckRulesRequest
+	62, // 63: splitroute.v1.Tools.CheckRuleSet:input_type -> splitroute.v1.CheckRuleSetRequest
+	64, // 64: splitroute.v1.Tools.CanonEntries:input_type -> splitroute.v1.CanonEntriesRequest
+	13, // 65: splitroute.v1.Supervisor.Status:output_type -> splitroute.v1.StatusResponse
+	1,  // 66: splitroute.v1.Supervisor.Apply:output_type -> splitroute.v1.ApplyResponse
+	26, // 67: splitroute.v1.Supervisor.Answer:output_type -> splitroute.v1.AnswerResponse
+	28, // 68: splitroute.v1.Supervisor.Test:output_type -> splitroute.v1.TestResponse
+	31, // 69: splitroute.v1.Supervisor.ServerCountries:output_type -> splitroute.v1.ServerCountriesResponse
+	33, // 70: splitroute.v1.Supervisor.Traffic:output_type -> splitroute.v1.TrafficResponse
+	38, // 71: splitroute.v1.Supervisor.Logs:output_type -> splitroute.v1.LogsResponse
+	40, // 72: splitroute.v1.Supervisor.RouteTest:output_type -> splitroute.v1.RouteResult
+	42, // 73: splitroute.v1.Supervisor.Connections:output_type -> splitroute.v1.ConnectionsResponse
+	46, // 74: splitroute.v1.Supervisor.CloseConnections:output_type -> splitroute.v1.CloseConnectionsResponse
+	48, // 75: splitroute.v1.Supervisor.ExitIp:output_type -> splitroute.v1.ExitIpResponse
+	20, // 76: splitroute.v1.Supervisor.RunLatency:output_type -> splitroute.v1.RunLatencyResponse
+	50, // 77: splitroute.v1.Supervisor.Restart:output_type -> splitroute.v1.RestartResponse
+	68, // 78: splitroute.v1.Supervisor.Watch:output_type -> splitroute.v1.WatchEvent
+	72, // 79: splitroute.v1.Supervisor.TestStream:output_type -> splitroute.v1.TestEvent
+	53, // 80: splitroute.v1.Tools.CheckProfile:output_type -> splitroute.v1.TunnelCheck
+	55, // 81: splitroute.v1.Tools.ParseLinks:output_type -> splitroute.v1.Nodes
+	59, // 82: splitroute.v1.Tools.ParseEntries:output_type -> splitroute.v1.Entries
+	61, // 83: splitroute.v1.Tools.CheckRules:output_type -> splitroute.v1.CheckRulesResponse
+	63, // 84: splitroute.v1.Tools.CheckRuleSet:output_type -> splitroute.v1.RuleSetInfo
+	65, // 85: splitroute.v1.Tools.CanonEntries:output_type -> splitroute.v1.CanonEntriesResponse
+	65, // [65:86] is the sub-list for method output_type
+	44, // [44:65] is the sub-list for method input_type
+	44, // [44:44] is the sub-list for extension type_name
+	44, // [44:44] is the sub-list for extension extendee
+	0,  // [0:44] is the sub-list for field type_name
 }
 
 func init() { file_splitroute_v1_supervisor_proto_init() }
@@ -5101,7 +5669,7 @@ func file_splitroute_v1_supervisor_proto_init() {
 	if File_splitroute_v1_supervisor_proto != nil {
 		return
 	}
-	file_splitroute_v1_supervisor_proto_msgTypes[62].OneofWrappers = []any{
+	file_splitroute_v1_supervisor_proto_msgTypes[68].OneofWrappers = []any{
 		(*WatchEvent_Status)(nil),
 		(*WatchEvent_Speed)(nil),
 		(*WatchEvent_Heartbeat)(nil),
@@ -5113,7 +5681,7 @@ func file_splitroute_v1_supervisor_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_splitroute_v1_supervisor_proto_rawDesc), len(file_splitroute_v1_supervisor_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   73,
+			NumMessages:   79,
 			NumExtensions: 0,
 			NumServices:   2,
 		},

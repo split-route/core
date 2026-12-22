@@ -10,6 +10,7 @@ import (
 	"context"
 
 	"github.com/split-route/core/config"
+	"github.com/split-route/core/status"
 )
 
 // Backend is what the socket needs from the daemon.
@@ -30,6 +31,13 @@ type Backend interface {
 	CanonEntries(lines []string) []Canon
 	// RouteTest says where a connection to a name or address would go, by the rules the engine has now.
 	RouteTest(query string) (RouteResult, error)
+	// Connections are the open connections and those closed at closedSinceMS or later; false while the engine is stopped. They say
+	// which sites are visited: they are only ever answered to the caller, never logged or kept.
+	Connections(closedSinceMS int64) ([]status.Connection, bool)
+	// Blocked are the requests that rules refused at sinceMS or later.
+	Blocked(sinceMS int64) []status.Blocked
+	// CloseConnections ends the open connections with these IDs.
+	CloseConnections(ids []string)
 	// ExitIP asks a fixed address through the selected server for the address the internet sees. The address is the
 	// service's own, never the socket's.
 	ExitIP() (ExitIP, error)

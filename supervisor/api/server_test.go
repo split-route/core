@@ -6,6 +6,7 @@ import (
 	"net"
 	"strings"
 	"testing"
+	"time"
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -13,6 +14,7 @@ import (
 	"google.golang.org/grpc/status"
 	"google.golang.org/grpc/test/bufconn"
 
+	corestatus "github.com/split-route/core/status"
 	pb "github.com/split-route/core/supervisor/api/pb/splitroute/v1"
 )
 
@@ -20,6 +22,7 @@ type fake struct {
 	Backend
 	applied  *Snapshot
 	answered Credentials
+	ended    []string
 	err      error
 }
 
@@ -34,6 +37,43 @@ func (f *fake) CanonEntries(l []string) []Canon {
 	return []Canon{{Line: l[0], Entry: strings.ToLower(l[0])}}
 }
 func (f *fake) Traffic(int64) (Traffic, bool) { return Traffic{}, false }
+func (f *fake) Connections(since int64) ([]corestatus.Connection, bool) {
+	return []corestatus.Connection{
+		{ID: "1", Host: "a.example", Port: 443, Rule: "list", List: "Near", Direct: true, Up: since, Down: 2, Started: time.UnixMilli(5)},
+		{ID: "2", Tunnel: "t", Started: time.UnixMilli(5), Closed: time.UnixMilli(9)},
+	}, true
+}
+func (f *fake) Blocked(since int64) []corestatus.Blocked {
+	return []corestatus.Blocked{{ID: "b", Network: "udp", Host: "ads.example", Address: "192.0.2.1", Port: 53, App: "/x", Rule: "list", List: "Ads", Count: since, First: time.UnixMilli(5), Last: time.UnixMilli(9)}}
+}
+func (f *fake) CloseConnections(ids []string) { f.ended = ids }
+
+func TestConnectionsOverTheWire(t *testing.T) {
+	f := &fake{}
+	c, _ := dial(t, f)
+	r, err := c.Connections(context.Background(), &pb.ConnectionsRequest{ClosedSinceMs: 7})
+	if err != nil || !r.GetRunning() || r.GetNowMs() == 0 || len(r.GetConnections()) != 2 {
+		t.Fatalf("%v, %v", r, err)
+	}
+	a, b := r.GetConnections()[0], r.GetConnections()[1]
+	if a.GetHost() != "a.example" || a.GetPort() != 443 || a.GetList() != "Near" || !a.GetDirect() || a.GetUp() != 7 || a.GetDown() != 2 || a.GetStartedMs() != 5 || a.GetClosedMs() != 0 {
+		t.Errorf("open: %v", a)
+	}
+	if b.GetTunnel() != "t" || b.GetClosedMs() != 9 {
+		t.Errorf("closed: %v", b)
+	}
+	if len(r.GetBlocked()) != 1 {
+		t.Fatalf("blocked: %v", r.GetBlocked())
+	}
+	x := r.GetBlocked()[0]
+	if x.GetId() != "b" || x.GetNetwork() != "udp" || x.GetHost() != "ads.example" || x.GetAddress() != "192.0.2.1" || x.GetPort() != 53 || x.GetApp() != "/x" ||
+		x.GetRule() != "list" || x.GetList() != "Ads" || x.GetCount() != 7 || x.GetFirstMs() != 5 || x.GetLastMs() != 9 {
+		t.Errorf("blocked: %v", x)
+	}
+	if _, err := c.CloseConnections(context.Background(), &pb.CloseConnectionsRequest{Ids: []string{"1"}}); err != nil || len(f.ended) != 1 {
+		t.Errorf("closing: %v, %v", f.ended, err)
+	}
+}
 
 func dial(t *testing.T, b Backend) (pb.SupervisorClient, pb.ToolsClient) {
 	t.Helper()

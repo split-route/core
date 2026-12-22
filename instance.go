@@ -7,6 +7,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"reflect"
@@ -18,6 +19,8 @@ import (
 	"github.com/sagernet/sing-box/adapter"
 	"github.com/sagernet/sing-box/common/trafficcontrol"
 	"github.com/sagernet/sing-box/common/urltest"
+	C "github.com/sagernet/sing-box/constant"
+	"github.com/sagernet/sing-box/dns"
 	"github.com/sagernet/sing-box/experimental/clashmode"
 	"github.com/sagernet/sing-box/log"
 	"github.com/sagernet/sing-box/option"
@@ -53,6 +56,8 @@ type Instance struct {
 	dns                     *dnsSettings            // the resolver the tunnels use, swapped live (see dns_live.go); nil while stopped
 	modes                   *clashmode.Manager      // the run-time mode (Config.Mode); nil while stopped
 	flows                   *trafficcontrol.Manager // the connections open, so a change of the final route can end them
+	conns                   *connections            // reads flows for Connections; nil while stopped
+	blocked                 *blocked                // what rules refused (see Blocked); kept across restarts
 	cancel                  context.CancelFunc
 	wg                      sync.WaitGroup // the watchers
 
@@ -93,7 +98,7 @@ func New(cfg config.Config, opts ...Option) (*Instance, error) {
 	if _, err := config.Build(cfg); err != nil {
 		return nil, err
 	}
-	e := &Instance{cfg: cfg, ids: tunnelIDs(cfg), def: defaultID(cfg), events: make(chan status.Event, eventBuffer), status: map[string]*status.TunnelStatus{}}
+	e := &Instance{cfg: cfg, ids: tunnelIDs(cfg), def: defaultID(cfg), events: make(chan status.Event, eventBuffer), status: map[string]*status.TunnelStatus{}, blocked: newBlocked()}
 	for _, o := range opts {
 		o(e)
 	}
@@ -151,7 +156,7 @@ func (e *Instance) start() error {
 	if e.inst != nil {
 		return errors.New("the engine is already running")
 	}
-	built, err := config.Build(e.cfg)
+	built, origins, err := config.BuildRoutes(e.cfg)
 	if err != nil {
 		return err
 	}
@@ -197,6 +202,7 @@ func (e *Instance) start() error {
 		tracker = newStatsTracker()
 		inst.Router().AppendTracker(tracker)
 	}
+	e.blocked.watch(inst.Router().Rules(), origins)
 	if err := inst.Start(); err != nil {
 		inst.Close()
 		return fmt.Errorf("sing-box: %w", err)
@@ -219,6 +225,7 @@ func (e *Instance) start() error {
 		e.modes, e.flows, e.dns, e.dnsRouter = nil, nil, nil, nil
 		return err
 	}
+	e.conns = newConnections(e.flows, inst.Router().Rules(), origins, e.platform == nil)
 	wctx, cancel := context.WithCancel(context.Background())
 	e.inst, e.cancel, e.built, e.stats = inst, cancel, built, tracker
 	if tracker != nil {
@@ -381,7 +388,8 @@ func (e *Instance) stop() error {
 	if e.stats != nil {
 		e.stats.setEnabled(false)
 	}
-	e.inst, e.cancel, e.stats, e.modes, e.flows, e.dns, e.dnsRouter, e.pool = nil, nil, nil, nil, nil, nil, nil, nil
+	e.conns.close()
+	e.inst, e.cancel, e.stats, e.modes, e.flows, e.conns, e.dns, e.dnsRouter, e.pool = nil, nil, nil, nil, nil, nil, nil, nil, nil
 	e.mu.Lock()
 	e.vpn = nil
 	var stopped []status.TunnelStatus
@@ -546,6 +554,25 @@ func (e *Instance) Test(ctx context.Context, id, link string) (time.Duration, er
 		return 0, err
 	}
 	return time.Duration(ms) * time.Millisecond, nil
+}
+
+// ErrNoAddress is Lookup's error for a name that DNS answered for but that has no address.
+var ErrNoAddress = errors.New("the name has no address")
+
+// Lookup finds the addresses of name the way a connection's route does: by the DNS rules, never a fake address, IPv4 first.
+func (e *Instance) Lookup(ctx context.Context, name string) ([]netip.Addr, error) {
+	e.life.Lock()
+	router := e.dnsRouter
+	e.life.Unlock()
+	if router == nil {
+		return nil, errors.New("the engine isn't running")
+	}
+	addrs, err := router.Lookup(ctx, name, adapter.DNSQueryOptions{Strategy: C.DomainStrategyPreferIPv4})
+	// sing-box has no error value for an answer without addresses, only this text.
+	if errors.Is(err, dns.RcodeNameError) || (err != nil && strings.HasSuffix(err.Error(), "empty result")) {
+		return nil, ErrNoAddress
+	}
+	return addrs, err
 }
 
 // Fetch makes one HTTPS GET to link through the selected tunnel (the one that carries what no list names) and returns the

@@ -66,7 +66,7 @@ func TestRouteTest(t *testing.T) {
 		{"case and a trailing dot", cfg(rules.Tunnel, ""), "WWW.Corp.Example.", want{"list", "Work", rules.Direct, ""}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got, err := RouteTest(tc.c, tc.query)
+			got, err := RouteTest(tc.c, tc.query, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -78,20 +78,20 @@ func TestRouteTest(t *testing.T) {
 	t.Run("IPv6 allowed goes on to the default route", func(t *testing.T) {
 		c := cfg(rules.Tunnel, "")
 		c.BlockIPv6 = false
-		got, err := RouteTest(c, "2001:db8::1")
+		got, err := RouteTest(c, "2001:db8::1", nil)
 		if err != nil || got.Kind != "default" {
 			t.Errorf("got %+v, %v", got, err)
 		}
 	})
 	for _, bad := range []string{"", "a b", "http://x.example/path", "x..example", "x.example:99999", "user@x.example"} {
-		if _, err := RouteTest(cfg(rules.Tunnel, ""), bad); err == nil {
+		if _, err := RouteTest(cfg(rules.Tunnel, ""), bad, nil); err == nil {
 			t.Errorf("%q was accepted", bad)
 		}
 	}
 	t.Run("a list not written yet says so and the walk goes on", func(t *testing.T) {
 		c := cfg(rules.Tunnel, "")
 		c.Lists = append(c.Lists, config.List{ID: "late", Name: "Late", Action: rules.Block})
-		got, err := RouteTest(c, "unlisted.example")
+		got, err := RouteTest(c, "unlisted.example", nil)
 		if err != nil || got.Kind != "default" || len(got.Notes) < 2 {
 			t.Errorf("got %+v, %v", got, err)
 		}
@@ -121,7 +121,7 @@ func TestRouteTestBypass(t *testing.T) {
 	} {
 		cc := c
 		tc.edit(&cc)
-		res, err := RouteTest(cc, tc.query)
+		res, err := RouteTest(cc, tc.query, nil)
 		if err != nil {
 			t.Fatalf("%s: %v", tc.name, err)
 		}

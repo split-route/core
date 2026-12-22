@@ -28,19 +28,21 @@ import (
 const _ = grpc.SupportPackageIsVersion9
 
 const (
-	Supervisor_Status_FullMethodName          = "/splitroute.v1.Supervisor/Status"
-	Supervisor_Apply_FullMethodName           = "/splitroute.v1.Supervisor/Apply"
-	Supervisor_Answer_FullMethodName          = "/splitroute.v1.Supervisor/Answer"
-	Supervisor_Test_FullMethodName            = "/splitroute.v1.Supervisor/Test"
-	Supervisor_ServerCountries_FullMethodName = "/splitroute.v1.Supervisor/ServerCountries"
-	Supervisor_Traffic_FullMethodName         = "/splitroute.v1.Supervisor/Traffic"
-	Supervisor_Logs_FullMethodName            = "/splitroute.v1.Supervisor/Logs"
-	Supervisor_RouteTest_FullMethodName       = "/splitroute.v1.Supervisor/RouteTest"
-	Supervisor_ExitIp_FullMethodName          = "/splitroute.v1.Supervisor/ExitIp"
-	Supervisor_RunLatency_FullMethodName      = "/splitroute.v1.Supervisor/RunLatency"
-	Supervisor_Restart_FullMethodName         = "/splitroute.v1.Supervisor/Restart"
-	Supervisor_Watch_FullMethodName           = "/splitroute.v1.Supervisor/Watch"
-	Supervisor_TestStream_FullMethodName      = "/splitroute.v1.Supervisor/TestStream"
+	Supervisor_Status_FullMethodName           = "/splitroute.v1.Supervisor/Status"
+	Supervisor_Apply_FullMethodName            = "/splitroute.v1.Supervisor/Apply"
+	Supervisor_Answer_FullMethodName           = "/splitroute.v1.Supervisor/Answer"
+	Supervisor_Test_FullMethodName             = "/splitroute.v1.Supervisor/Test"
+	Supervisor_ServerCountries_FullMethodName  = "/splitroute.v1.Supervisor/ServerCountries"
+	Supervisor_Traffic_FullMethodName          = "/splitroute.v1.Supervisor/Traffic"
+	Supervisor_Logs_FullMethodName             = "/splitroute.v1.Supervisor/Logs"
+	Supervisor_RouteTest_FullMethodName        = "/splitroute.v1.Supervisor/RouteTest"
+	Supervisor_Connections_FullMethodName      = "/splitroute.v1.Supervisor/Connections"
+	Supervisor_CloseConnections_FullMethodName = "/splitroute.v1.Supervisor/CloseConnections"
+	Supervisor_ExitIp_FullMethodName           = "/splitroute.v1.Supervisor/ExitIp"
+	Supervisor_RunLatency_FullMethodName       = "/splitroute.v1.Supervisor/RunLatency"
+	Supervisor_Restart_FullMethodName          = "/splitroute.v1.Supervisor/Restart"
+	Supervisor_Watch_FullMethodName            = "/splitroute.v1.Supervisor/Watch"
+	Supervisor_TestStream_FullMethodName       = "/splitroute.v1.Supervisor/TestStream"
 )
 
 // SupervisorClient is the client API for Supervisor service.
@@ -56,6 +58,10 @@ type SupervisorClient interface {
 	Traffic(ctx context.Context, in *TrafficRequest, opts ...grpc.CallOption) (*TrafficResponse, error)
 	Logs(ctx context.Context, in *LogsRequest, opts ...grpc.CallOption) (*LogsResponse, error)
 	RouteTest(ctx context.Context, in *RouteTestRequest, opts ...grpc.CallOption) (*RouteResult, error)
+	// Connections (API rev 40) is the connections the engine carries now and the ones that closed lately, for a page that asks again
+	// while it is open. What a rule blocked is apart (blocked).
+	Connections(ctx context.Context, in *ConnectionsRequest, opts ...grpc.CallOption) (*ConnectionsResponse, error)
+	CloseConnections(ctx context.Context, in *CloseConnectionsRequest, opts ...grpc.CallOption) (*CloseConnectionsResponse, error)
 	ExitIp(ctx context.Context, in *ExitIpRequest, opts ...grpc.CallOption) (*ExitIpResponse, error)
 	RunLatency(ctx context.Context, in *RunLatencyRequest, opts ...grpc.CallOption) (*RunLatencyResponse, error)
 	// Restart makes the service exit so its supervisor (launchd, systemd) starts the updated binary.
@@ -157,6 +163,26 @@ func (c *supervisorClient) RouteTest(ctx context.Context, in *RouteTestRequest, 
 	return out, nil
 }
 
+func (c *supervisorClient) Connections(ctx context.Context, in *ConnectionsRequest, opts ...grpc.CallOption) (*ConnectionsResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ConnectionsResponse)
+	err := c.cc.Invoke(ctx, Supervisor_Connections_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *supervisorClient) CloseConnections(ctx context.Context, in *CloseConnectionsRequest, opts ...grpc.CallOption) (*CloseConnectionsResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(CloseConnectionsResponse)
+	err := c.cc.Invoke(ctx, Supervisor_CloseConnections_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func (c *supervisorClient) ExitIp(ctx context.Context, in *ExitIpRequest, opts ...grpc.CallOption) (*ExitIpResponse, error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(ExitIpResponse)
@@ -238,6 +264,10 @@ type SupervisorServer interface {
 	Traffic(context.Context, *TrafficRequest) (*TrafficResponse, error)
 	Logs(context.Context, *LogsRequest) (*LogsResponse, error)
 	RouteTest(context.Context, *RouteTestRequest) (*RouteResult, error)
+	// Connections (API rev 40) is the connections the engine carries now and the ones that closed lately, for a page that asks again
+	// while it is open. What a rule blocked is apart (blocked).
+	Connections(context.Context, *ConnectionsRequest) (*ConnectionsResponse, error)
+	CloseConnections(context.Context, *CloseConnectionsRequest) (*CloseConnectionsResponse, error)
 	ExitIp(context.Context, *ExitIpRequest) (*ExitIpResponse, error)
 	RunLatency(context.Context, *RunLatencyRequest) (*RunLatencyResponse, error)
 	// Restart makes the service exit so its supervisor (launchd, systemd) starts the updated binary.
@@ -282,6 +312,12 @@ func (UnimplementedSupervisorServer) Logs(context.Context, *LogsRequest) (*LogsR
 }
 func (UnimplementedSupervisorServer) RouteTest(context.Context, *RouteTestRequest) (*RouteResult, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method RouteTest not implemented")
+}
+func (UnimplementedSupervisorServer) Connections(context.Context, *ConnectionsRequest) (*ConnectionsResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method Connections not implemented")
+}
+func (UnimplementedSupervisorServer) CloseConnections(context.Context, *CloseConnectionsRequest) (*CloseConnectionsResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method CloseConnections not implemented")
 }
 func (UnimplementedSupervisorServer) ExitIp(context.Context, *ExitIpRequest) (*ExitIpResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method ExitIp not implemented")
@@ -463,6 +499,42 @@ func _Supervisor_RouteTest_Handler(srv interface{}, ctx context.Context, dec fun
 	return interceptor(ctx, in, info, handler)
 }
 
+func _Supervisor_Connections_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ConnectionsRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(SupervisorServer).Connections(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: Supervisor_Connections_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(SupervisorServer).Connections(ctx, req.(*ConnectionsRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _Supervisor_CloseConnections_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(CloseConnectionsRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(SupervisorServer).CloseConnections(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: Supervisor_CloseConnections_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(SupervisorServer).CloseConnections(ctx, req.(*CloseConnectionsRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 func _Supervisor_ExitIp_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(ExitIpRequest)
 	if err := dec(in); err != nil {
@@ -577,6 +649,14 @@ var Supervisor_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "RouteTest",
 			Handler:    _Supervisor_RouteTest_Handler,
+		},
+		{
+			MethodName: "Connections",
+			Handler:    _Supervisor_Connections_Handler,
+		},
+		{
+			MethodName: "CloseConnections",
+			Handler:    _Supervisor_CloseConnections_Handler,
 		},
 		{
 			MethodName: "ExitIp",

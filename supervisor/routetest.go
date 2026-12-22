@@ -28,6 +28,9 @@ type routingState struct {
 	quic     bool
 	stun     bool
 	ipv6     bool
+	ordered  bool
+	proxy    bool // a local proxy, not the tun
+	fakeIP   bool
 }
 
 func (a *Supervisor) rememberRouting(s api.Snapshot) {
@@ -42,7 +45,8 @@ func (a *Supervisor) rememberRouting(s api.Snapshot) {
 		}
 	}
 	a.mu.Lock()
-	a.routing = routingState{known: true, tunnels: ts, bypass: bypass, selected: s.Selected, final: s.Final, quic: s.BlockQUIC && s.ListsOn, stun: s.BlockSTUN, ipv6: s.BlockIPv6}
+	a.routing = routingState{known: true, tunnels: ts, bypass: bypass, selected: s.Selected, final: s.Final, quic: s.BlockQUIC && s.ListsOn, stun: s.BlockSTUN, ipv6: s.BlockIPv6,
+		ordered: s.Ordered, proxy: s.Proxy != nil, fakeIP: s.DNS != nil && s.DNS.FakeIP}
 	a.mu.Unlock()
 }
 
@@ -62,7 +66,10 @@ func (a *Supervisor) RouteTest(query string) (api.RouteResult, error) {
 	lists := a.host.listsCopy()
 	byName := map[string]string{}
 	var names = map[string]string{} // ID → name, to say a server by its name
-	cfg := config.Config{WorkDir: a.host.workDir, BlockQUIC: rs.quic, BlockSTUN: rs.stun, BlockIPv6: rs.ipv6}
+	cfg := config.Config{WorkDir: a.host.workDir, BlockQUIC: rs.quic, BlockSTUN: rs.stun, BlockIPv6: rs.ipv6, Ordered: rs.ordered, DNS: config.DNS{FakeIP: rs.fakeIP}}
+	if rs.proxy {
+		cfg.Inbound = config.Inbound{Mode: "proxy", Listen: "127.0.0.1", Port: 1080} // only the mode matters: nothing listens
+	}
 	for _, t := range rs.tunnels {
 		byName[strings.ToLower(t.Name)] = t.ID
 		names[t.ID] = t.Name
@@ -88,7 +95,7 @@ func (a *Supervisor) RouteTest(query string) (api.RouteResult, error) {
 		}
 	}
 	for _, l := range lists {
-		cl := config.List{ID: l.ID, Name: l.Name, Action: l.Action, Binary: l.Binary}
+		cl := config.List{ID: l.ID, Name: l.Name, Action: l.Action, Binary: l.Binary, IPs: l.IPs, Match: l.Match}
 		if l.Action == rules.Tunnel && l.Tunnel != "" {
 			if id, ok := byName[strings.ToLower(l.Tunnel)]; ok {
 				cl.Tunnel = id
@@ -98,11 +105,24 @@ func (a *Supervisor) RouteTest(query string) (api.RouteResult, error) {
 		}
 		cfg.Lists = append(cfg.Lists, cl)
 	}
-	res, err := core.RouteTest(cfg, query)
+	a.host.mu.Lock()
+	eng, _ := a.host.eng.(interface {
+		Lookup(context.Context, string) ([]netip.Addr, error)
+	})
+	a.host.mu.Unlock()
+	var lookup core.LookupFunc
+	if eng != nil {
+		lookup = func(name string) ([]netip.Addr, error) {
+			ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+			defer cancel()
+			return eng.Lookup(ctx, name)
+		}
+	}
+	res, err := core.RouteTest(cfg, query, lookup)
 	if err != nil {
 		return api.RouteResult{}, err
 	}
-	return api.RouteResult{Kind: res.Kind, List: res.List, Action: res.Action, Tunnel: names[res.Tunnel], Notes: res.Notes}, nil
+	return api.RouteResult{Kind: res.Kind, List: res.List, Action: res.Action, Tunnel: names[res.Tunnel], Notes: res.Notes, Address: res.Address, Unresolved: res.Unresolved}, nil
 }
 
 // exitURLs are asked, in this order, for the address the internet sees. Fixed here: the socket never names one.

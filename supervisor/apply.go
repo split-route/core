@@ -185,6 +185,7 @@ func (a *Supervisor) applyLists(s api.Snapshot) error {
 		es       rules.Entries
 		srs      []byte // set for a rule-set list
 		programs bool
+		ips      bool
 		match    *config.RouteMatch // the route-level fields of a rule built from fields (protocol, client, IP version)
 		noSet    bool               // a rule of only route-level fields: no rule-set file at all
 	}
@@ -213,7 +214,7 @@ func (a *Supervisor) applyLists(s api.Snapshot) error {
 			if err != nil {
 				return fmt.Errorf("list %s: %w", l.Name, err)
 			}
-			data[i].es, data[i].programs = es, es.MatchesPrograms()
+			data[i].es, data[i].programs, data[i].ips = es, es.MatchesPrograms(), len(es.V4)+len(es.V6) > 0
 		}
 	}
 	dir := ruleset.Dir(a.host.workDir)
@@ -226,14 +227,14 @@ func (a *Supervisor) applyLists(s api.Snapshot) error {
 		if data[i].noSet {
 			// Nothing is read for it: the route rule holds the conditions. Its files (from an earlier version of the rule) go.
 		} else if binary {
-			files, programs, err := srs.RuleSetFiles(id, l.Action, data[i].srs)
+			files, programs, ips, err := srs.RuleSetFiles(id, l.Action, data[i].srs)
 			if err == nil {
 				err = ruleset.WriteFiles(dir, id, files)
 			}
 			if err != nil {
 				return fmt.Errorf("list %s: %w", l.Name, err)
 			}
-			data[i].programs = programs
+			data[i].programs, data[i].ips = programs, ips
 		} else {
 			w, err := ruleset.Write(dir, id, l.Action, data[i].es)
 			if err != nil {
@@ -247,7 +248,7 @@ func (a *Supervisor) applyLists(s api.Snapshot) error {
 			keep = append(keep, id)
 		}
 		counts = append(counts, api.ListCount{Name: l.Name, Action: l.Action, Entries: entryCount(data[i].es)})
-		hl = append(hl, hostList{ID: id, Name: l.Name, Action: l.Action, Tunnel: l.Tunnel, Binary: binary, Programs: data[i].programs, Match: data[i].match})
+		hl = append(hl, hostList{ID: id, Name: l.Name, Action: l.Action, Tunnel: l.Tunnel, Binary: binary, Programs: data[i].programs, IPs: data[i].ips, Match: data[i].match})
 	}
 	if err := ruleset.Prune(dir, keep); err != nil {
 		log.Printf("rulesets: %v", err)

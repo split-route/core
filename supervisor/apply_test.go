@@ -569,6 +569,8 @@ func TestApplyRulesAndRuleSetLists(t *testing.T) {
 			{Name: "apps", Action: rules.Block, Format: api.FormatRules, Rules: &config.RuleSpec{Applications: []string{"/Applications/Foo.app"}}},
 			{Name: "shared", Action: rules.Block, Format: api.FormatRuleSet, Data: imported},
 			{Name: "text", Action: rules.Block, Entries: []string{"example.net"}},
+			{Name: "ranges", Action: rules.Direct, Format: api.FormatRules, Rules: &config.RuleSpec{IPCIDR: []string{"203.0.113.0/24"}}},
+			{Name: "text ranges", Action: rules.Direct, Entries: []string{"198.51.100.0/24"}},
 		}}
 	if err := a.Apply(s); err != nil {
 		t.Fatal(err)
@@ -576,6 +578,9 @@ func TestApplyRulesAndRuleSetLists(t *testing.T) {
 	c := applied(t, a, f)
 	got := map[string][2]bool{}
 	for _, l := range c.Lists {
+		if l.IPs != strings.Contains(l.Name, "ranges") {
+			t.Errorf("%s: ips = %v", l.Name, l.IPs)
+		}
 		got[l.Name] = [2]bool{l.Binary, l.Programs}
 	}
 	want := map[string][2]bool{"built": {true, false}, "apps": {true, true}, "shared": {true, false}, "text": {false, false}}

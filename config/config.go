@@ -134,6 +134,9 @@ type List struct {
 	// connection, which costs a little per connection, so it is only on when a list needs it. Changing it restarts the
 	// engine (the one thing about a list's entries that the built config depends on).
 	Programs bool `json:"programs,omitempty"`
+	// IPs is whether the list holds addresses. Where connections arrive by name (a proxy, or a tun with FakeIP) such a list makes the
+	// engine look up the names no list matched and check the lists' addresses against the answer. Changing it restarts the engine.
+	IPs bool `json:"ips,omitempty"`
 	// Match is what the list's route rule adds to its rule-set (sniffed protocol, client, IP version), nil for most lists. A
 	// list of only these has no rule-set file, so Binary is off and nothing is read for it. Changing it restarts the engine.
 	Match *RouteMatch `json:"match,omitempty"`
@@ -298,7 +301,7 @@ func ValidFakeIPRange(s string) error {
 // DNSTypes are the values of DNS.Type.
 var DNSTypes = []string{"", "udp", "tcp", "tls", "https", "quic"}
 
-// TunStacks are the values of Inbound.Stack: "" is the system stack (the default).
+// TunStacks are the values of Inbound.Stack: "" is the default, the system stack (gVisor on Android 17 and later, see platform/mobile).
 var TunStacks = []string{"", "system", "gvisor", "mixed"}
 
 // ValidResolverIP reports whether s is an IP address a resolver can be reached at: parsed, with no zone ("fe80::1%en0" names an

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/netip"
 	"os"
@@ -33,13 +34,21 @@ type RouteResult struct {
 	// Notes say what a typed name can't show: it is only matched by name, never resolved, and rules about a program or
 	// about sniffed traffic (QUIC, STUN) need a real connection.
 	Notes []string
+	// Address is what a typed name was looked up as, when the lists' addresses were checked against it. Unresolved says why they
+	// could not be, so only names were matched: "off" (the engine isn't running), "no_address" (the name has none) or "failed".
+	Address    string
+	Unresolved string
 }
+
+// LookupFunc finds a name's addresses, the preferred one first (Instance.Lookup).
+type LookupFunc func(name string) ([]netip.Addr, error)
 
 // RouteTest walks the route rules that Build makes for c, in their order, for a connection (TCP) to query: a name or an
 // address, with an optional port ("example.com", "203.0.113.5", "example.com:8443", "[2001:db8::1]:443"). The lists'
 // rule-set files are read from c.WorkDir, where the engine reads them, so this answers what the engine would do now.
-// Walking Build's own output keeps the order the same as the engine's.
-func RouteTest(c config.Config, query string) (RouteResult, error) {
+// Walking Build's own output keeps the order the same as the engine's. A name is looked up with lookup (nil: it can't be, the engine is
+// off) where a connection's would be: by the application first in a tun, else at Build's resolve rule.
+func RouteTest(c config.Config, query string, lookup LookupFunc) (RouteResult, error) {
 	host, port, ip, err := parseRouteQuery(query)
 	if err != nil {
 		return RouteResult{}, err
@@ -77,7 +86,31 @@ func RouteTest(c config.Config, query string) (RouteResult, error) {
 		ictx.Destination = M.ParseSocksaddrHostPort(host, port)
 		ictx.Domain = host
 	}
-	res := RouteResult{Notes: []string{"Matched as a TCP connection. A name is matched by name only: lists of addresses apply to the address a program connects to."}}
+	res := RouteResult{Notes: []string{"Matched as a TCP connection."}}
+	resolve := func() []netip.Addr {
+		if lookup == nil {
+			res.Unresolved = "off"
+			return nil
+		}
+		addrs, err := lookup(host)
+		switch {
+		case errors.Is(err, ErrNoAddress):
+			res.Unresolved = "no_address"
+		case err != nil || len(addrs) == 0:
+			res.Unresolved = "failed"
+		default:
+			res.Address = addrs[0].Unmap().String()
+		}
+		return addrs
+	}
+	byIP := slices.ContainsFunc(c.Lists, func(l config.List) bool { return l.IPs }) ||
+		slices.ContainsFunc(c.Tunnels, func(t config.Tunnel) bool { return len(t.Bypass) > 0 })
+	if !ip.IsValid() && byIP && c.Inbound.Mode != "proxy" && !c.DNS.FakeIP {
+		if addrs := resolve(); len(addrs) > 0 {
+			ip = addrs[0].Unmap()
+			ictx.Destination = M.SocksaddrFrom(ip, port) // the name stays, as the sniffer reads it
+		}
+	}
 	outcome := func(r map[string]any) (rules.Action, string) {
 		if r["action"] == "reject" {
 			return rules.Block, ""
@@ -102,6 +135,10 @@ func RouteTest(c config.Config, query string) (RouteResult, error) {
 			res.Kind = "default"
 			res.Action, res.Tunnel = outcome(r)
 			return res, nil
+		case r["action"] == "resolve":
+			if !ip.IsValid() {
+				ictx.DestinationAddresses = resolve()
+			}
 		case r["ip_is_private"] == true:
 			// The LAN kept direct (an unordered snapshot), or only its IPv6 while IPv6 is refused (an ordered one).
 			v6only := r["ip_version"] == float64(6)

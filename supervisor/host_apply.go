@@ -207,7 +207,7 @@ func (h *host) buildLocked() config.Config {
 		}
 	}
 	for _, l := range h.lists {
-		cl := config.List{ID: l.ID, Name: l.Name, Action: l.Action, Programs: l.Programs, Binary: l.Binary, Match: l.Match}
+		cl := config.List{ID: l.ID, Name: l.Name, Action: l.Action, Programs: l.Programs, IPs: l.IPs, Binary: l.Binary, Match: l.Match}
 		if l.Action == rules.Tunnel && l.Tunnel != "" {
 			if id, ok := byName[strings.ToLower(l.Tunnel)]; ok {
 				cl.Tunnel = id

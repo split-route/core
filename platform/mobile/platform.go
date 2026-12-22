@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/sagernet/sing-box/adapter"
+	"github.com/sagernet/sing-box/common/process"
 	C "github.com/sagernet/sing-box/constant"
 	"github.com/sagernet/sing-box/option"
 	tun "github.com/sagernet/sing-tun"
@@ -183,9 +184,19 @@ func (w *platform) ClearDNSCache()                                  {}
 func (w *platform) RequestPermissionForWIFIState() error            { return nil }
 func (w *platform) UsePlatformWIFIMonitor() bool                    { return false }
 func (w *platform) ReadWIFIState(context.Context) adapter.WIFIState { return adapter.WIFIState{} }
-func (w *platform) UsePlatformConnectionOwnerFinder() bool          { return false }
-func (w *platform) FindConnectionOwner(*adapter.FindConnectionOwnerRequest) (*adapter.ConnectionOwner, error) {
-	return nil, errors.New("connection owners are not available on this platform yet")
+
+// UsePlatformConnectionOwnerFinder: sing-box always looks for the application behind a connection on Android, and its own way (netlink
+// and /proc) is one Android refuses to applications.
+func (w *platform) UsePlatformConnectionOwnerFinder() bool { return true }
+func (w *platform) FindConnectionOwner(r *adapter.FindConnectionOwnerRequest) (*adapter.ConnectionOwner, error) {
+	pkg, err := w.p.ConnectionOwner(r.IpProtocol, r.SourceAddress, r.SourcePort, r.DestinationAddress, r.DestinationPort)
+	if err != nil {
+		return nil, err
+	}
+	if pkg == "" {
+		return nil, process.ErrNotFound
+	}
+	return &adapter.ConnectionOwner{UserId: -1, AndroidPackageNames: []string{pkg}}, nil
 }
 func (w *platform) DisableColors() bool                                       { return false }
 func (w *platform) UsePlatformNotification() bool                             { return false }

@@ -142,6 +142,40 @@ func (h *host) carried() (int64, bool) {
 	return 0, false
 }
 
+// connections are the engine's (see api.Backend); false while it is stopped.
+func (h *host) connections(closedSince time.Time) ([]status.Connection, bool) {
+	h.mu.Lock()
+	eng := h.eng
+	h.mu.Unlock()
+	if c, ok := eng.(interface {
+		Connections(time.Time) ([]status.Connection, bool)
+	}); ok {
+		return c.Connections(closedSince)
+	}
+	return nil, false
+}
+
+func (h *host) blocked(since time.Time) []status.Blocked {
+	h.mu.Lock()
+	eng := h.eng
+	h.mu.Unlock()
+	if c, ok := eng.(interface {
+		Blocked(time.Time) []status.Blocked
+	}); ok {
+		return c.Blocked(since)
+	}
+	return nil
+}
+
+func (h *host) closeConnections(ids []string) {
+	h.mu.Lock()
+	eng := h.eng
+	h.mu.Unlock()
+	if c, ok := eng.(interface{ CloseConnections([]string) }); ok {
+		c.CloseConnections(ids)
+	}
+}
+
 func (h *host) logLines() []string {
 	h.mu.Lock()
 	defer h.mu.Unlock()

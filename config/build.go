@@ -184,8 +184,19 @@ func (t Tunnel) UsesServerDNS() bool { return t.Protocol == "openvpn" && !t.NoSe
 // Reload can tell a change that needs a restart from one that doesn't by
 // comparing two Build results.
 func Build(c Config) ([]byte, error) {
+	built, _, err := BuildRoutes(c)
+	return built, err
+}
+
+// RuleOrigin says what a route rule of the built config stands for: Kind is "list" (List is its ID), "local" (the LAN kept direct),
+// "bypass" (Tunnel.Bypass), "stun", "ipv6" or "quic" (what BlockSTUN, BlockIPv6 and BlockQUIC refuse), or "default" (the final route, and the
+// engine's own rules).
+type RuleOrigin struct{ Kind, List string }
+
+// BuildRoutes is Build, and where each of its route rules comes from, by the rule's index.
+func BuildRoutes(c Config) ([]byte, []RuleOrigin, error) {
 	if err := c.Validate(); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	dir := ruleset.Dir(c.WorkDir)
 
@@ -214,7 +225,7 @@ func Build(c Config) ([]byte, error) {
 		p := protocols[t.Protocol]
 		o, err := t.options(p)
 		if err != nil {
-			return nil, fmt.Errorf("tunnel %q: %w", t.ID, err)
+			return nil, nil, fmt.Errorf("tunnel %q: %w", t.ID, err)
 		}
 		// options() has validated the engine-owned "shadowtls" object; it is not a sing-box key, so it leaves the options here and
 		// becomes an outbound of its own that this server goes through.
@@ -365,6 +376,9 @@ func Build(c Config) ([]byte, error) {
 	if c.Ordered {
 		tiers = []rules.Action{""}
 	}
+	var byAddress []map[string]any // the route rules of the lists that hold addresses, in the order they apply
+	var byAddressIDs []string      // the list of each
+	listOf := map[int]string{}     // a route rule's index → its list's ID
 	for _, tier := range tiers {
 		for _, l := range c.Lists {
 			if tier != "" && l.Action != tier {
@@ -386,7 +400,11 @@ func Build(c Config) ([]byte, error) {
 				for k, v := range extra {
 					r[k] = v
 				}
+				listOf[len(routeRules)] = l.ID
 				routeRules = append(routeRules, r)
+				if l.IPs {
+					byAddress, byAddressIDs = append(byAddress, r), append(byAddressIDs, l.ID)
+				}
 			}
 			dnsTwin := func(server string) {
 				if hasSet {
@@ -428,6 +446,18 @@ func Build(c Config) ([]byte, error) {
 		for _, mode := range []string{finalMode(t.ID), bypassMode(t.ID)} {
 			routeRules = append(routeRules, map[string]any{"clash_mode": mode, "ip_cidr": t.Bypass, "action": "route", "outbound": "direct"})
 		}
+	}
+
+	// A connection that arrives by name (a proxy's, or a fake address turned back into its name) matches no address above. One that
+	// no list matched is looked up, by the DNS rules like an application's own query, and the lists with addresses are checked again.
+	// The outbound is then handed the addresses, and a name that can't be looked up fails, both as in a tun without FakeIP, where the
+	// application looks the name up itself. IPv4 first: a server without IPv6 can't reach the other.
+	if len(byAddress) > 0 && (!tun || fake) {
+		routeRules = append(routeRules, map[string]any{"action": "resolve", "strategy": "prefer_ipv4"})
+		for i, id := range byAddressIDs {
+			listOf[len(routeRules)+i] = id
+		}
+		routeRules = append(routeRules, byAddress...)
 	}
 
 	// QUIC no list matched is refused, after every list: a flow whose name was read already matched a list above
@@ -519,7 +549,27 @@ func Build(c Config) ([]byte, error) {
 	if len(endpoints) > 0 {
 		cfg["endpoints"] = endpoints
 	}
-	return json.Marshal(cfg)
+	origins := make([]RuleOrigin, len(routeRules))
+	for i, r := range routeRules {
+		switch id, ok := listOf[i]; {
+		case ok:
+			origins[i] = RuleOrigin{Kind: "list", List: id}
+		case r["ip_is_private"] != nil:
+			origins[i].Kind = "local"
+		case r["ip_cidr"] != nil:
+			origins[i].Kind = "bypass"
+		case r["action"] == "reject" && r["protocol"] == "stun":
+			origins[i].Kind = "stun"
+		case r["action"] == "reject" && r["ip_version"] == 6:
+			origins[i].Kind = "ipv6"
+		case r["action"] == "reject" && r["network"] == "udp":
+			origins[i].Kind = "quic"
+		default:
+			origins[i].Kind = "default"
+		}
+	}
+	built, err := json.Marshal(cfg)
+	return built, origins, err
 }
 
 // matchRule is the condition of a list's route rule: its rule-set, plus the route-level fields of m (nil: the rule-set alone).

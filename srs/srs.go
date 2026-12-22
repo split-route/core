@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 
 	singsrs "github.com/sagernet/sing-box/common/srs"
 	C "github.com/sagernet/sing-box/constant"
@@ -181,22 +182,23 @@ func plainRules(data []byte) ([]option.HeadlessRule, error) {
 }
 
 // RuleSetFiles are the files the engine reads for a list that is a binary rule-set: <id>.srs and, unless the list
-// blocks, the names-only twin the DNS rules use. programs says whether any rule looks at the program a connection comes from.
-func RuleSetFiles(id string, action rules.Action, srsData []byte) (files map[string][]byte, programs bool, err error) {
+// blocks, the names-only twin the DNS rules use. programs says whether any rule looks at the program a connection comes from, and ips
+// whether any holds addresses.
+func RuleSetFiles(id string, action rules.Action, srsData []byte) (files map[string][]byte, programs, ips bool, err error) {
 	compat, err := singsrs.Read(bytes.NewReader(srsData), true)
 	if err != nil {
-		return nil, false, fmt.Errorf("rule-set: %w", err)
+		return nil, false, false, fmt.Errorf("rule-set: %w", err)
 	}
 	plain, err := compat.Upgrade()
 	if err != nil {
-		return nil, false, fmt.Errorf("rule-set: %w", err)
+		return nil, false, false, fmt.Errorf("rule-set: %w", err)
 	}
 	files = map[string][]byte{id + ".srs": srsData}
 	if action != rules.Block {
 		twin, _ := json.Marshal(map[string]any{"version": 3, "rules": namesOnly(plain.Rules)})
 		files[id+".dns.json"] = twin
 	}
-	return files, needsPrograms(plain.Rules), nil
+	return files, needsPrograms(plain.Rules), hasAddresses(plain.Rules), nil
 }
 
 // namesOnly keeps what names a domain, from the rules that match on their own: the DNS rules use it to pick a resolver
@@ -252,9 +254,18 @@ func needsPrograms(rs []option.HeadlessRule) bool {
 	return false
 }
 
+func hasAddresses(rs []option.HeadlessRule) bool {
+	return slices.ContainsFunc(rs, func(r option.HeadlessRule) bool {
+		if r.Type == C.RuleTypeLogical {
+			return hasAddresses(r.LogicalOptions.Rules)
+		}
+		return len(r.DefaultOptions.IPCIDR) > 0 || r.DefaultOptions.IPSet != nil // a binary rule-set is read into IPSet
+	})
+}
+
 // EnsureRuleSetFile makes sure a binary list has a file the engine can load before it has any content: an empty rule-set.
 func EnsureRuleSetFile(dir, id string, action rules.Action) error {
-	files, _, err := RuleSetFiles(id, action, emptyRuleSet())
+	files, _, _, err := RuleSetFiles(id, action, emptyRuleSet())
 	if err != nil {
 		return err
 	}

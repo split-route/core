@@ -35,9 +35,19 @@ type fakeEngine struct {
 	via         map[string][]byte        // id + " " + address → the body FetchVia returns
 	timeoutOnce map[string]bool          // tunnel ID → its first test gets no answer (it waits for its deadline); later ones answer from tests
 	testCount   map[string]int
-	hang        chan struct{} // a test with no answer waits on this instead of its context (a deaf dial)
-	poolFail    func(string)  // what OnPoolFail was given
-	carriedN    int64         // what Carried reports
+	hang        chan struct{}         // a test with no answer waits on this instead of its context (a deaf dial)
+	poolFail    func(string)          // what OnPoolFail was given
+	carriedN    int64                 // what Carried reports
+	names       map[string]netip.Addr // what Lookup answers
+}
+
+func (e *fakeEngine) Lookup(_ context.Context, name string) ([]netip.Addr, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if a, ok := e.names[name]; ok {
+		return []netip.Addr{a}, nil
+	}
+	return nil, errors.New("no such name")
 }
 
 // FetchVia answers from via, keyed by the tunnel's id, a space and the address.

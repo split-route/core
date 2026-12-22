@@ -42,6 +42,7 @@ type hostList struct {
 	Action   rules.Action
 	Tunnel   string
 	Programs bool               // the list names applications or processes: the engine must look up which program owns a connection
+	IPs      bool               // the list holds addresses (config.List.IPs)
 	Binary   bool               // the list is a binary rule-set, not entries
 	Match    *config.RouteMatch // the route rule's own conditions (sniffed protocol, client, IP version); nil for most lists
 }

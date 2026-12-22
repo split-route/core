@@ -112,12 +112,37 @@ func (s *supervisorServer) Logs(context.Context, *pb.LogsRequest) (*pb.LogsRespo
 	return &pb.LogsResponse{Lines: s.b.Logs()}, nil
 }
 
+func (s *supervisorServer) Connections(_ context.Context, r *pb.ConnectionsRequest) (*pb.ConnectionsResponse, error) {
+	now := time.Now().UnixMilli() // before the read, so nothing that closes meanwhile is missed by the next call
+	cs, running := s.b.Connections(r.GetClosedSinceMs())
+	out := &pb.ConnectionsResponse{Running: running, NowMs: now, Connections: make([]*pb.Connection, len(cs))}
+	for i, c := range cs {
+		p := &pb.Connection{Id: c.ID, Network: c.Network, Host: c.Host, Address: c.Address, Port: uint32(c.Port), Source: c.Source, App: c.App,
+			Protocol: c.Protocol, Rule: c.Rule, List: c.List, Direct: c.Direct, Tunnel: c.Tunnel, Pooled: c.Pooled, Up: c.Up, Down: c.Down,
+			StartedMs: c.Started.UnixMilli()}
+		if !c.Closed.IsZero() {
+			p.ClosedMs = c.Closed.UnixMilli()
+		}
+		out.Connections[i] = p
+	}
+	for _, b := range s.b.Blocked(r.GetClosedSinceMs()) {
+		out.Blocked = append(out.Blocked, &pb.BlockedRequest{Id: b.ID, Network: b.Network, Host: b.Host, Address: b.Address, Port: uint32(b.Port), App: b.App,
+			Rule: b.Rule, List: b.List, Count: b.Count, FirstMs: b.First.UnixMilli(), LastMs: b.Last.UnixMilli()})
+	}
+	return out, nil
+}
+
+func (s *supervisorServer) CloseConnections(_ context.Context, r *pb.CloseConnectionsRequest) (*pb.CloseConnectionsResponse, error) {
+	s.b.CloseConnections(r.GetIds())
+	return &pb.CloseConnectionsResponse{}, nil
+}
+
 func (s *supervisorServer) RouteTest(_ context.Context, r *pb.RouteTestRequest) (*pb.RouteResult, error) {
 	rr, err := s.b.RouteTest(r.GetQuery())
 	if err != nil {
 		return nil, fail(codes.FailedPrecondition, err)
 	}
-	return &pb.RouteResult{Kind: rr.Kind, List: rr.List, Action: string(rr.Action), Tunnel: rr.Tunnel, Notes: rr.Notes}, nil
+	return &pb.RouteResult{Kind: rr.Kind, List: rr.List, Action: string(rr.Action), Tunnel: rr.Tunnel, Notes: rr.Notes, Address: rr.Address, Unresolved: rr.Unresolved}, nil
 }
 
 func (s *supervisorServer) RunLatency(context.Context, *pb.RunLatencyRequest) (*pb.RunLatencyResponse, error) {

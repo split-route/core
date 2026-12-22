@@ -24,6 +24,10 @@ service Supervisor {
   rpc Traffic(TrafficRequest) returns (TrafficResponse);
   rpc Logs(LogsRequest) returns (LogsResponse);
   rpc RouteTest(RouteTestRequest) returns (RouteResult);
+  // Connections (API rev 40) is the connections the engine carries now and the ones that closed lately, for a page that asks again
+  // while it is open. What a rule blocked is apart (blocked).
+  rpc Connections(ConnectionsRequest) returns (ConnectionsResponse);
+  rpc CloseConnections(CloseConnectionsRequest) returns (CloseConnectionsResponse); // API rev 40
   rpc ExitIp(ExitIpRequest) returns (ExitIpResponse);
   rpc RunLatency(RunLatencyRequest) returns (RunLatencyResponse); // API rev 32: measure the default tunnel now, without waiting for the schedule
   // Restart makes the service exit so its supervisor (launchd, systemd) starts the updated binary.
@@ -354,7 +358,53 @@ message RouteResult {
   string action = 3;
   string tunnel = 4;
   repeated string notes = 5;
+  string address = 6; // what a name was looked up as, when the lists' addresses were checked against it
+  string unresolved = 7; // why the name could not be looked up, so the lists' addresses were not checked: off (the VPN is), no_address (the name has none) or failed
 }
+
+// closed_since_ms leaves out the connections that closed before it: the now_ms of the last answer, or 0 for all that are remembered.
+message ConnectionsRequest { int64 closed_since_ms = 1; } // also for blocked: those tried since then
+message ConnectionsResponse {
+  bool running = 1; // false while the VPN is off: there are none
+  int64 now_ms = 2;
+  repeated Connection connections = 3;
+  repeated BlockedRequest blocked = 4; // API rev 41
+}
+// BlockedRequest is a request that a rule refused; the same one made again is counted, not repeated. Its fields are as in Connection.
+message BlockedRequest {
+  string id = 1;
+  string network = 2;
+  string host = 3;
+  string address = 4;
+  uint32 port = 5;
+  string app = 6;
+  string rule = 7; // what refused it: list, stun, ipv6, quic (the settings that block those) or default
+  string list = 8;
+  int64 count = 9; // about how many attempts
+  int64 first_ms = 10;
+  int64 last_ms = 11;
+}
+message Connection {
+  string id = 1;
+  string network = 2; // tcp, udp or icmp
+  string host = 3; // the name asked for; empty when only the address is known
+  string address = 4; // empty when only the server looks the name up
+  uint32 port = 5;
+  string source = 6; // the address it came from: this device's, or one that uses the shared proxy
+  string app = 7; // the path of the program, on Android its package name; empty when unknown
+  string protocol = 8; // what the traffic was read as (tls, http, quic, ...)
+  string rule = 9; // what decided: list, local, bypass or default
+  string list = 10; // the list's name
+  bool direct = 11;
+  string tunnel = 12; // the ID of the tunnel; empty when direct or pooled
+  bool pooled = 13; // through auto select's set of servers; which one is not known
+  int64 up = 14;
+  int64 down = 15;
+  int64 started_ms = 16;
+  int64 closed_ms = 17; // 0 while it is open
+}
+message CloseConnectionsRequest { repeated string ids = 1; }
+message CloseConnectionsResponse {}
 
 message ExitIpRequest {}
 message ExitIpResponse {

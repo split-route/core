@@ -38,6 +38,11 @@ type Platform interface {
 	StopNetworkMonitor() error
 	// Interfaces is the phone's network interfaces as a JSON array of [NetworkInterface].
 	Interfaces() (string, error)
+	// ConnectionOwner is the package name of the application behind a connection in the tunnel (protocol: 6 TCP, 17 UDP), empty when
+	// the system doesn't say.
+	ConnectionOwner(protocol int32, source string, sourcePort int32, destination string, destinationPort int32) (string, error)
+	// SDKVersion is Android's API level (Build.VERSION.SDK_INT).
+	SDKVersion() int32
 	// SetKillSwitch arms or releases the kill switch's hole: a tunnel that takes the given routes (comma-separated "address/prefix")
 	// and drops every packet. Armed, Kotlin holds it whenever the real tunnel is not up and until the real one replaces it. An error
 	// means it could not be armed. Releasing it also closes it.
@@ -83,7 +88,9 @@ func Start(stateDir, socketPath, version string, platform Platform) error {
 		WorkDir:    filepath.Join(stateDir, "engine"),
 		KillSwitch: newKillSwitch(platform),
 		Network:    p,
-		NewEngine:  func(c config.Config) (supervisor.Engine, error) { return core.New(c, core.WithPlatform(p)) },
+		NewEngine: func(c config.Config) (supervisor.Engine, error) {
+			return core.New(withDefaultStack(c, platform.SDKVersion()), core.WithPlatform(p))
+		},
 	})
 	if err != nil {
 		return err
@@ -106,6 +113,18 @@ func Start(stateDir, socketPath, version string, platform Platform) error {
 	}()
 	current = r
 	return nil
+}
+
+// localNetworkSDK is Android 17, which keeps applications without a permission off local networks, the tunnel's own subnet included.
+const localNetworkSDK = 37
+
+// withDefaultStack picks gVisor for a tunnel that names no stack where the system stack can't work: that one hands TCP to a socket of
+// this app on the tunnel's address, which Android 17 blocks, so every TCP connection would hang.
+func withDefaultStack(c config.Config, sdk int32) config.Config {
+	if sdk >= localNetworkSDK && c.Inbound.Mode != "proxy" && c.Inbound.Stack == "" {
+		c.Inbound.Stack = "gvisor"
+	}
+	return c
 }
 
 // Stop brings the tunnels down and closes the socket.
