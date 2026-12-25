@@ -24,6 +24,7 @@ import (
 	"github.com/split-route/core/srs"
 	"github.com/split-route/core/status"
 	"github.com/split-route/core/supervisor/api"
+	"github.com/split-route/core/warp"
 )
 
 const testProfile = "client\ndev tun\nremote vpn.example.com 443 tcp\nauth-user-pass\n<ca>\n-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n</ca>\n"
@@ -32,20 +33,27 @@ const testProfile = "client\ndev tun\nremote vpn.example.com 443 tcp\nauth-user-
 type fakeKS struct {
 	mu         sync.Mutex
 	armed, lan bool
+	exclude    []netip.Prefix
 	err        error // what Set fails with
+	updating   bool  // Restore finds the barrier of an update
 }
 
-func (k *fakeKS) Set(on, lan bool) error {
+func (k *fakeKS) Set(on, lan bool, exclude []netip.Prefix) error {
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	if k.err != nil {
 		return k.err
 	}
-	k.armed, k.lan = on, lan
+	k.armed, k.lan, k.exclude = on, lan, exclude
 	return nil
 }
 
-func (k *fakeKS) Restore() {}
+func (k *fakeKS) Restore() bool {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	k.armed = k.armed || k.updating
+	return k.updating
+}
 
 func (k *fakeKS) Status() (bool, string) {
 	k.mu.Lock()
@@ -576,17 +584,17 @@ func TestApplyRulesAndRuleSetLists(t *testing.T) {
 		t.Fatal(err)
 	}
 	c := applied(t, a, f)
-	got := map[string][2]bool{}
+	got := map[string]bool{}
 	for _, l := range c.Lists {
 		if l.IPs != strings.Contains(l.Name, "ranges") {
 			t.Errorf("%s: ips = %v", l.Name, l.IPs)
 		}
-		got[l.Name] = [2]bool{l.Binary, l.Programs}
+		got[l.Name] = l.Binary
 	}
-	want := map[string][2]bool{"built": {true, false}, "apps": {true, true}, "shared": {true, false}, "text": {false, false}}
+	want := map[string]bool{"built": true, "apps": true, "shared": true, "text": false}
 	for name, w := range want {
 		if got[name] != w {
-			t.Errorf("%s: binary/programs = %v, want %v", name, got[name], w)
+			t.Errorf("%s: binary = %v, want %v", name, got[name], w)
 		}
 	}
 	dir := ruleset.Dir(a.host.workDir)
@@ -654,9 +662,8 @@ func TestApplyBlockQUICReachesTheEngineOnlyWithListsOn(t *testing.T) {
 	}
 }
 
-// Typed list entries reach the engine: a list that names an application turns program lookup on, and only that list's
-// engine config says so.
-func TestApplyTypedEntriesAndProgramLookup(t *testing.T) {
+// Typed list entries reach the engine, and each is counted.
+func TestApplyTypedEntries(t *testing.T) {
 	a, f := testApp(t)
 	s := api.Snapshot{VPN: true, ListsOn: true, Selected: "t1", Tunnels: []api.TunnelSpec{proxy("t1", "Alpha")},
 		Lists: []api.ListSpec{
@@ -666,9 +673,8 @@ func TestApplyTypedEntriesAndProgramLookup(t *testing.T) {
 	if err := a.Apply(s); err != nil {
 		t.Fatal(err)
 	}
-	c := applied(t, a, f)
-	if len(c.Lists) != 2 || c.Lists[0].Programs || !c.Lists[1].Programs {
-		t.Errorf("lists = %+v: only the list that names programs turns lookup on", c.Lists)
+	if c := applied(t, a, f); len(c.Lists) != 2 {
+		t.Errorf("lists = %+v", c.Lists)
 	}
 	counts := map[string]int{}
 	for _, l := range a.Status().Lists {
@@ -839,6 +845,42 @@ func TestOpenConnectOptionsCarryTheSignInOnlyInMemory(t *testing.T) {
 	other.Password = "pw2"
 	if fingerprint(oc) == fingerprint(other) {
 		t.Error("a new password must make a new fingerprint")
+	}
+}
+
+func TestIKEv2NeedsSomethingToSignInWith(t *testing.T) {
+	spec := api.TunnelSpec{ID: "t1", Name: "x", Protocol: api.ProtocolIKEv2, Options: json.RawMessage(`{"type":"ikev2-client","server":"vpn.example.com"}`)}
+	if _, err := options(spec); err == nil {
+		t.Error("nothing to sign in with must be refused before the engine sees it")
+	}
+	spec.Username, spec.Password = "ali", "pw"
+	if raw, err := options(spec); err != nil || !strings.Contains(string(raw), `"password":"pw"`) {
+		t.Errorf("options: %v", err)
+	}
+	spec.Username, spec.Password, spec.Options = "", "", json.RawMessage(`{"type":"ikev2-client","server":"vpn.example.com","pre_shared_key":"k"}`)
+	if _, err := options(spec); err != nil {
+		t.Error(err)
+	}
+}
+
+// The networks the tun leaves out reach both the tun and the kill switch: in only one of them, the other would block or carry them.
+func TestApplyTunExcludeReachesTheTunAndTheKillSwitch(t *testing.T) {
+	a, f := testApp(t)
+	ks := &fakeKS{}
+	a.ks = newKillGuard(ks)
+	s := api.Snapshot{VPN: true, KillSwitch: true, Selected: "t1", Tunnels: []api.TunnelSpec{proxy("t1", "Alpha")}, Tun: &api.TunSpec{Exclude: []string{"203.0.113.0/24"}}}
+	if err := a.Apply(s); err != nil {
+		t.Fatal(err)
+	}
+	if c := applied(t, a, f); len(c.TunExclude) != 1 || c.TunExclude[0] != "203.0.113.0/24" {
+		t.Errorf("tun: %v", c.TunExclude)
+	}
+	if !ks.armed || len(ks.exclude) != 1 || ks.exclude[0].String() != "203.0.113.0/24" {
+		t.Errorf("kill switch: %+v", ks.exclude)
+	}
+	s.Tun.Exclude = []string{"0.0.0.0/0"}
+	if a.Apply(s) == nil {
+		t.Error("everything left out must be refused")
 	}
 }
 
@@ -1164,6 +1206,14 @@ func TestApplyProxyReachesTheEngineAndIsValidated(t *testing.T) {
 	if in := applied(t, a, f).Inbound; in.Listen != "0.0.0.0" {
 		t.Fatalf("a proxy shared with the network listens on every address: %+v", in)
 	}
+	s.Tun, s.Proxy = &api.TunSpec{Stack: "gvisor"}, &api.ProxySpec{Port: 7890, LAN: true, Tun: true}
+	if err := a.Apply(s); err != nil {
+		t.Fatal(err)
+	}
+	if in := applied(t, a, f).Inbound; in.Mode != "tun" || in.Stack != "gvisor" || in.Listen != "0.0.0.0" || in.Port != 7890 {
+		t.Fatalf("beside the tun: %+v", in)
+	}
+	s.Tun = nil
 	s.Proxy = nil
 	if err := a.Apply(s); err != nil {
 		t.Fatal(err)
@@ -1172,16 +1222,15 @@ func TestApplyProxyReachesTheEngineAndIsValidated(t *testing.T) {
 		t.Fatalf("proxy off must bring the tun back: %+v", in)
 	}
 	for name, mod := range map[string]func(*api.Snapshot){
-		"a privileged port":              func(s *api.Snapshot) { s.Proxy = &api.ProxySpec{Port: 80} },
-		"port 0":                         func(s *api.Snapshot) { s.Proxy = &api.ProxySpec{} },
-		"port too big":                   func(s *api.Snapshot) { s.Proxy = &api.ProxySpec{Port: 70000} },
-		"a user with no password":        func(s *api.Snapshot) { s.Proxy = &api.ProxySpec{Port: 7890, User: "u"} },
-		"a password with no user":        func(s *api.Snapshot) { s.Proxy = &api.ProxySpec{Port: 7890, Pass: "hunter2xyz"} },
-		"open to the network, no logins": func(s *api.Snapshot) { s.Proxy = &api.ProxySpec{Port: 7890, LAN: true} },
-		"a colon in the user name":       func(s *api.Snapshot) { s.Proxy = &api.ProxySpec{Port: 7890, User: "a:b", Pass: "hunter2xyz"} },
-		"a control character":            func(s *api.Snapshot) { s.Proxy = &api.ProxySpec{Port: 7890, User: "u\n", Pass: "hunter2xyz"} },
-		"a password over 128 bytes":      func(s *api.Snapshot) { s.Proxy = &api.ProxySpec{Port: 7890, User: "u", Pass: strings.Repeat("p", 129)} },
-		"with the kill switch":           func(s *api.Snapshot) { s.Proxy = &api.ProxySpec{Port: 7890}; s.KillSwitch = true },
+		"a privileged port":         func(s *api.Snapshot) { s.Proxy = &api.ProxySpec{Port: 80} },
+		"port 0":                    func(s *api.Snapshot) { s.Proxy = &api.ProxySpec{} },
+		"port too big":              func(s *api.Snapshot) { s.Proxy = &api.ProxySpec{Port: 70000} },
+		"a user with no password":   func(s *api.Snapshot) { s.Proxy = &api.ProxySpec{Port: 7890, User: "u"} },
+		"a password with no user":   func(s *api.Snapshot) { s.Proxy = &api.ProxySpec{Port: 7890, Pass: "hunter2xyz"} },
+		"a colon in the user name":  func(s *api.Snapshot) { s.Proxy = &api.ProxySpec{Port: 7890, User: "a:b", Pass: "hunter2xyz"} },
+		"a control character":       func(s *api.Snapshot) { s.Proxy = &api.ProxySpec{Port: 7890, User: "u\n", Pass: "hunter2xyz"} },
+		"a password over 128 bytes": func(s *api.Snapshot) { s.Proxy = &api.ProxySpec{Port: 7890, User: "u", Pass: strings.Repeat("p", 129)} },
+		"with the kill switch":      func(s *api.Snapshot) { s.Proxy = &api.ProxySpec{Port: 7890}; s.KillSwitch = true },
 	} {
 		bad := api.Snapshot{VPN: true, Selected: "t1", Tunnels: []api.TunnelSpec{proxy("t1", "Alpha")}}
 		mod(&bad)
@@ -1209,5 +1258,63 @@ func TestApplyTLSFragmentReachesTheEngine(t *testing.T) {
 	}
 	if cfg := applied(t, a, f); !cfg.TLSFragment || !cfg.TLSRecordFragment {
 		t.Fatalf("the engine did not get them: %+v", cfg)
+	}
+}
+
+func TestApplyWarpReachesTheEngineAndDropsTheExit(t *testing.T) {
+	a, f := testApp(t)
+	keys, _ := json.Marshal(warp.Keys{Tunnel: warp.WireGuard, PrivateKey: "QCAtMbFsY0xM0xqWq0dfWlBOvYJxLXmGVkFxXQAAAEA=", PeerKey: "bmXOC+F1FxEMF9dyiK2H5/1SUtzH0JuVo51h2wPfgyo=", Reserved: []byte{1, 2, 3}, V4: "172.16.0.2"})
+	s := api.Snapshot{VPN: true, Selected: "t1", Tunnels: []api.TunnelSpec{proxy("t1", "Alpha")}}
+	if err := a.Apply(s); err != nil {
+		t.Fatal(err)
+	}
+	if applied(t, a, f).Warp != nil {
+		t.Fatal("WARP by default")
+	}
+	a.exit.tunnel, a.exit.res = "t1", &api.ExitStatus{IP: "192.0.2.1", Tunnel: "t1"}
+	s.Warp = &api.WarpSpec{Settings: warp.Settings{After: true, Protocol: warp.WireGuard}, Keys: keys}
+	for range 2 { // sent again it changes nothing
+		if err := a.Apply(s); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if w := applied(t, a, f).Warp; w == nil || !w.After || w.Protocol != "wireguard" {
+		t.Fatalf("warp = %+v", w)
+	}
+	if a.exit.status() != nil {
+		t.Error("the address from before WARP is still shown")
+	}
+	s.Warp.Protocol = "h2" // not what the keys are for
+	if err := a.Apply(s); err == nil {
+		t.Error("accepted")
+	}
+}
+
+// An engine that can't start with WARP must not cost the servers: switching WARP off brings them back, with nobody asking for a retry.
+func TestSwitchingWarpOffRecoversFromAFailedStart(t *testing.T) {
+	a, f := testApp(t)
+	f.startErr = func(c config.Config) error {
+		if c.Warp != nil {
+			return errors.New("sing-box did not switch to the mode")
+		}
+		return nil
+	}
+	keys, _ := json.Marshal(warp.Keys{Tunnel: warp.WireGuard, PrivateKey: "QCAtMbFsY0xM0xqWq0dfWlBOvYJxLXmGVkFxXQAAAEA=", PeerKey: "bmXOC+F1FxEMF9dyiK2H5/1SUtzH0JuVo51h2wPfgyo=", Reserved: []byte{1, 2, 3}, V4: "172.16.0.2"})
+	s := api.Snapshot{VPN: true, Selected: "t1", Tunnels: []api.TunnelSpec{proxy("t1", "Alpha")},
+		Warp: &api.WarpSpec{Settings: warp.Settings{After: true, Protocol: warp.WireGuard}, Keys: keys}}
+	if err := a.Apply(s); err != nil {
+		t.Fatal(err)
+	}
+	a.host.applyNow()
+	if running, _, _, errText := a.host.engineStatus(); running || errText == "" {
+		t.Fatalf("running %v, error %q", running, errText)
+	}
+	s.Warp = nil
+	if err := a.Apply(s); err != nil {
+		t.Fatal(err)
+	}
+	a.host.applyNow()
+	if running, _, _, errText := a.host.engineStatus(); !running || errText != "" {
+		t.Errorf("without WARP: running %v, error %q", running, errText)
 	}
 }

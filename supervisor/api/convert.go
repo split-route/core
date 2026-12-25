@@ -9,6 +9,7 @@ import (
 	"github.com/split-route/core/config"
 	"github.com/split-route/core/rules"
 	pb "github.com/split-route/core/supervisor/api/pb/splitroute/v1"
+	"github.com/split-route/core/warp"
 )
 
 // Requests come in as proto and become the domain types, which Validate; responses go out the other way. Nothing here
@@ -27,14 +28,22 @@ func snapshotFromPB(p *pb.Snapshot) (Snapshot, error) {
 		Final:     FinalSpec{Action: rules.Action(p.GetFinal().GetAction()), Tunnel: p.GetFinal().GetTunnel()},
 		BlockQUIC: p.GetBlockQuic(), BlockSTUN: p.GetBlockStun(), Stats: p.GetStats(), BlockIPv6: p.GetBlockIpv6(),
 		TLSFingerprint: p.GetTlsFingerprint(), TLSFragment: p.GetTlsFragment(), TLSRecordFragment: p.GetTlsRecordFragment(), Retry: p.GetRetry(), LoadAll: p.GetLoadAll(),
-		KillSwitch: p.GetKillSwitch(), KillSwitchLAN: p.GetKillSwitchLan(), Ordered: p.GetOrdered(), ExcludeApps: p.GetExcludeApps(),
+		KillSwitch: p.GetKillSwitch(), KillSwitchLAN: p.GetKillSwitchLan(), KillSwitchAlways: p.GetKillSwitchAlways(), Ordered: p.GetOrdered(), ExcludeApps: p.GetExcludeApps(),
 		Tunnels: make([]TunnelSpec, 0, len(p.GetTunnels())), Lists: make([]ListSpec, 0, len(p.GetLists())),
 	}
 	if d := p.GetDns(); d != nil {
-		s.DNS = &DNSSpec{Type: d.GetType(), Server: d.GetServer(), FakeIP: d.GetFakeIp(), FakeIPRange: d.GetFakeIpRange(), Port: int(d.GetPort()), Path: d.GetPath(), Fallback: dnsResolvers(d.GetFallback()), Direct: dnsResolvers(d.GetDirect())}
+		s.DNS = &DNSSpec{Type: d.GetType(), Server: d.GetServer(), FakeIP: d.GetFakeIp(), FakeIPRange: d.GetFakeIpRange(), Port: int(d.GetPort()), Path: d.GetPath(), Fallback: dnsResolvers(d.GetFallback()), Direct: dnsResolvers(d.GetDirect()),
+			MDNS: d.GetMdns(), NoCache: d.GetNoCache(), CacheSize: int(d.GetCacheSize()), Stale: d.GetStale()}
+		for _, x := range d.GetHosts() {
+			s.DNS.Hosts = append(s.DNS.Hosts, config.Host{Name: x.GetName(), Addresses: x.GetAddresses()})
+		}
 	}
 	if t := p.GetTun(); t != nil {
-		s.Tun = &TunSpec{Stack: t.GetStack(), MTU: int(t.GetMtu())}
+		s.Tun = &TunSpec{Stack: t.GetStack(), MTU: int(t.GetMtu()), Exclude: t.GetExclude(),
+			UDPNAT: config.UDPNAT{Timeout: int(t.GetUdpTimeout()), Mapping: t.GetUdpMapping(), Filtering: t.GetUdpFiltering(), Max: int(t.GetUdpNatMax())}}
+	}
+	if w := p.GetWarp(); w != nil {
+		s.Warp = warpFromPB(w)
 	}
 	if x := p.GetLatency(); x != nil {
 		s.Latency = &LatencySpec{Method: x.GetMethod(), URL: x.GetUrl(), TimeoutMS: int(x.GetTimeoutMs()), IntervalSec: int(x.GetIntervalSec())}
@@ -47,13 +56,21 @@ func snapshotFromPB(p *pb.Snapshot) (Snapshot, error) {
 		}
 	}
 	if x := p.GetProxy(); x != nil {
-		s.Proxy = &ProxySpec{Port: int(x.GetPort()), LAN: x.GetLan(), User: x.GetUser(), Pass: x.GetPass()}
+		s.Proxy = &ProxySpec{Port: int(x.GetPort()), HTTPPort: int(x.GetHttpPort()), LAN: x.GetLan(), Tun: x.GetTun(), User: x.GetUser(), Pass: x.GetPass()}
 	}
 	for _, t := range p.GetTunnels() {
-		s.Tunnels = append(s.Tunnels, TunnelSpec{
+		ts := TunnelSpec{
 			ID: t.GetId(), Name: t.GetName(), Protocol: t.GetProtocol(), Profile: t.GetProfile(), Options: t.GetOptions(),
 			NeedsAuth: t.GetNeedsAuth(), Username: t.GetUsername(), Password: t.GetPassword(), Via: t.GetVia(), KeyPassword: t.GetKeyPassword(), NoServerDNS: t.GetNoServerDns(),
-		})
+		}
+		if t.GetWarp() != nil {
+			w, err := warpFromPB(t.GetWarp()).Config()
+			if err != nil {
+				return Snapshot{}, fmt.Errorf("tunnel %q: %w", t.GetName(), err)
+			}
+			ts.Protocol, ts.Options, ts.Warp = w.Protocol, w.Options, true
+		}
+		s.Tunnels = append(s.Tunnels, ts)
 	}
 	for _, l := range p.GetLists() {
 		ls := ListSpec{
@@ -72,6 +89,10 @@ func snapshotFromPB(p *pb.Snapshot) (Snapshot, error) {
 	return s, nil
 }
 
+func warpFromPB(w *pb.WarpSpec) *WarpSpec {
+	return &WarpSpec{Settings: warp.Settings{After: w.GetAfter(), Protocol: w.GetProtocol(), MTU: int(w.GetMtu()), Server: w.GetServer(), Port: int(w.GetPort()), ServerName: w.GetServerName()}, Keys: w.GetKeys()}
+}
+
 func ruleSpecFromPB(r *pb.RuleSpec) (config.RuleSpec, error) {
 	ports := make([]uint16, 0, len(r.GetPort()))
 	for _, p := range r.GetPort() {
@@ -87,6 +108,7 @@ func ruleSpecFromPB(r *pb.RuleSpec) (config.RuleSpec, error) {
 		ProcessName: r.GetProcessName(), ProcessPath: r.GetProcessPath(), ProcessPathRegex: r.GetProcessPathRegex(),
 		Applications: r.GetApplications(), Network: r.GetNetwork(),
 		Protocol: r.GetProtocol(), Client: r.GetClient(), IPVersion: int(r.GetIpVersion()), RuleSets: r.GetRuleSets(),
+		NetworkMatch: config.NetworkMatch{NetworkType: r.GetNetworkType(), WiFiSSID: r.GetWifiSsid(), WiFiBSSID: r.GetWifiBssid(), GatewayMAC: r.GetGatewayMacAddress()},
 	}, nil
 }
 
@@ -94,7 +116,7 @@ func statusToPB(s Status) *pb.StatusResponse {
 	r := &pb.StatusResponse{
 		Version: s.Version, ApiRev: int32(s.APIRev), BootId: s.BootID, Running: s.Running, Connected: int32(s.Connected),
 		Tunnels: make(map[string]*pb.TunnelStatus, len(s.Tunnels)), AppliedAt: ts(s.AppliedAt), ConnectedSinceMs: s.ConnectedSince,
-		Warnings: s.Warnings, Error: s.Error, Unavailable: s.Unavailable,
+		Warnings: s.Warnings, Error: s.Error, Unavailable: s.Unavailable, ProxyError: s.ProxyError,
 		KillSwitch: &pb.KillSwitchStatus{Armed: s.KillSwitch.Armed, Error: s.KillSwitch.Error},
 	}
 	if len(s.Tested) > 0 {
@@ -104,7 +126,10 @@ func statusToPB(s Status) *pb.StatusResponse {
 		}
 	}
 	if l := s.Latency; l != nil {
-		r.Latency = &pb.LatencyStatus{Tunnel: l.Tunnel, AtMs: l.AtMS, PingMs: int32(l.PingMS), JitterMs: int32(l.JitterMS), LossPct: int32(l.LossPct), Sent: int32(l.Sent), Running: l.Running}
+		r.Latency = &pb.LatencyStatus{Tunnel: l.Tunnel, AtMs: l.AtMS, PingMs: int32(l.PingMS), JitterMs: int32(l.JitterMS), LossPct: int32(l.LossPct), Sent: int32(l.Sent), Running: l.Running, Down: l.Down}
+	}
+	if w := s.Warp; w != nil {
+		r.Warp = &pb.WarpStatus{State: w.State, Error: w.Error}
 	}
 	if len(s.Exits) > 0 {
 		r.Exits = make(map[string]*pb.ExitInfo, len(s.Exits))
@@ -119,6 +144,12 @@ func statusToPB(s Status) *pb.StatusResponse {
 		r.Auto = &pb.AutoStatus{Current: a.Current, Active: a.Active, Results: make(map[string]int32, len(a.Results)), PassAtMs: a.PassAtMS, Checking: a.Checking, Note: a.Note, SwitchFrom: a.SwitchFrom, SwitchReason: a.SwitchReason, SwitchAtMs: a.SwitchAtMS, Pooled: a.Pooled}
 		for id, ms := range a.Results {
 			r.Auto.Results[id] = int32(ms)
+		}
+		if len(a.Speeds) > 0 {
+			r.Auto.Speeds = make(map[string]int32, len(a.Speeds))
+			for id, kbps := range a.Speeds {
+				r.Auto.Speeds[id] = int32(kbps)
+			}
 		}
 	}
 	for id, t := range s.Tunnels {

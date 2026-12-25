@@ -17,6 +17,7 @@ const (
 	autoDefaultMinStay  = 60 * time.Second
 	autoDefaultInterval = 5 * time.Minute
 	autoGamingInterval  = time.Minute
+	autoSpeedInterval   = time.Hour
 	autoDefaultJitterW  = 2
 	autoDefaultSwitches = 6
 	autoSwitchWindow    = 30 * time.Minute
@@ -36,6 +37,7 @@ type autoOpts struct {
 	url         string
 	timeout     time.Duration // 0: the host's own
 	stickyTTL   time.Duration
+	speedless   bool // speed: downloads were tried and none worked, so the delay ranks alone until one does
 }
 
 // pooled is whether the active set shares the default route, one connection at a time.
@@ -63,8 +65,11 @@ func resolveAuto(a api.AutoSpec) autoOpts {
 	}
 	if o.interval == 0 {
 		o.interval = autoDefaultInterval
-		if o.strategy == api.AutoGaming {
+		switch o.strategy {
+		case api.AutoGaming:
 			o.interval = autoGamingInterval
+		case api.AutoSpeed:
+			o.interval = autoSpeedInterval
 		}
 	}
 	if o.jitterW == 0 {
@@ -80,13 +85,24 @@ func resolveAuto(a api.AutoSpec) autoOpts {
 type autoSample struct {
 	ms     int
 	jitter int
+	kbps   int // download speed; 0 when it was not measured
 	at     time.Time
 }
 
-// score is what a strategy ranks by, lower is better: the delay, plus the jitter weighted for gaming.
+// speedUnmeasured is the score of a member with no speed: worse than any that has one (1 kbit/s is 80 million).
+const speedUnmeasured = 100_000_000
+
+// score is what a strategy ranks by, lower is better: the delay, plus the jitter weighted for gaming. For speed it
+// is the time in ms a 10 MB download would take, so the same tolerances apply.
 func (o autoOpts) score(s autoSample) int {
 	if o.strategy == api.AutoGaming {
 		return s.ms + o.jitterW*s.jitter
+	}
+	if o.strategy == api.AutoSpeed && !o.speedless {
+		if s.kbps > 0 {
+			return speedUnmeasured * 4 / 5 / s.kbps
+		}
+		return speedUnmeasured + s.ms
 	}
 	return s.ms
 }
@@ -247,8 +263,8 @@ type autoView struct {
 // autoMove is a decision: the tunnel to move to (empty: stay) and why (first, faster, failed).
 type autoMove struct{ to, reason string }
 
-// autoDecide says where the route should be. It leaves the current server only when it failed, or, for fastest and gaming, when
-// another answers faster by more than the larger of tolMS and tolPct of the current delay, after the minimum stay and within the
+// autoDecide says where the route should be. It leaves the current server only when it failed, or, for fastest, gaming and speed, when
+// another scores better by more than the larger of tolMS and tolPct of the current score, after the minimum stay and within the
 // limit on moves. With nothing answering it stays: the route never falls back to nothing.
 func autoDecide(o autoOpts, v autoView) autoMove {
 	// A pooled mode only prefers members within reach of the fastest (see acceptable), its anchor included.

@@ -29,7 +29,7 @@ func TestBuildDeclaresTheDirectResolver(t *testing.T) {
 	if !found {
 		t.Error("no direct resolver declared")
 	}
-	if got := dnsRuleOrder(dns); got[0] != "ir-dns:route>dns-direct" {
+	if got := dnsRuleOrder(dns); got[1] != "ir-dns:route>dns-direct" {
 		t.Errorf("dns rules = %v", got)
 	}
 }

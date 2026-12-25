@@ -19,7 +19,11 @@ tests, and the plan is in `PLAN.md`.
 | `platform/...` | Per-OS code: `ipc` (peer-authenticated socket), `killswitch`, `netbind`, `legacy` | no |
 | `cmd/splitrouted` | The desktop daemon | yes |
 | `status` | What a running instance reports: tunnel states, challenges, events, traffic counters | no |
+| `warp` | Cloudflare WARP accounts, and their keys to engine options | no |
 | `importers/...` | Share links, `.ovpn` and sing-box JSON to tunnel options, fail-closed | no |
 
-Licensed GPL-3.0-or-later (see `LICENSE`). sing-box and its libraries carry the same license, with its own
+## License
+
+GPL-3.0-or-later (`LICENSE`) with additional terms (`NOTICE`): a work based on this one must credit it with "Based on Split Route
+(https://github.com/split-route)", must not pass for the original, and may not use its name as its own. sing-box and its libraries carry the same license, with its own
 additional terms: read them before shipping.

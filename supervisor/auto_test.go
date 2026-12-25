@@ -94,11 +94,20 @@ type fakeAutoHost struct {
 	counting bool
 	notes    []string
 	pool     *config.Pool
-	pools    int // how many times the pool changed hands
+	pools    int            // how many times the pool changed hands
+	kbps     map[string]int // what speed() measures; absent: it fails
+	sped     []string       // the members speed() was asked about
 }
 
 func (f *fakeAutoHost) ready() bool            { f.mu.Lock(); defer f.mu.Unlock(); return !f.off }
 func (f *fakeAutoHost) carried() (int64, bool) { return f.bytes, f.counting }
+
+func (f *fakeAutoHost) speed(id string) int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.sped = append(f.sped, id)
+	return f.kbps[id]
+}
 
 func (f *fakeAutoHost) note(msg string) { f.notes = append(f.notes, msg) }
 

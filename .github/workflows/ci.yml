@@ -2,11 +2,18 @@ name: ci
 on:
   push:
     branches: [main]
+    paths-ignore: ["**.md", "LICENSE"]
   pull_request:
+    paths-ignore: ["**.md", "LICENSE"]
+
+# A newer push to the same branch or pull request makes the older run pointless.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
 
 env:
-  TAGS: with_gvisor,with_quic,with_utls,with_wireguard,with_openvpn,with_openconnect
-  UPSTREAM_RACES: ^(TestInstanceReloadsRuleSetsInPlace|TestSelectSwitchesWithoutRestarting|TestReloadSwitchesTheFinalRouteWithoutRestarting|TestModeSwitchesTheFinalResolverLive)$
+  TAGS: with_gvisor,with_quic,with_utls,with_wireguard,with_openvpn,with_openconnect,with_sstp,with_ikev2,with_naive_outbound,with_dhcp
+  UPSTREAM_RACES: ^(TestInstanceReloadsRuleSetsInPlace|TestInstanceStartsWithWarpAroundEveryProtocol|TestAFailedConnectionNamesTheSelectedTunnel|TestSelectSwitchesWithoutRestarting|TestReloadSwitchesTheFinalRouteWithoutRestarting|TestModeSwitchesTheFinalResolverLive)$
 
 jobs:
   test:
@@ -14,56 +21,74 @@ jobs:
       matrix:
         os: [macos-latest, ubuntu-latest]
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
-      - run: test -z "$(gofmt -l .)"
       - if: matrix.os == 'ubuntu-latest'
-        run: ./scripts/proto.sh && git diff --exit-code
+        run: test -z "$(gofmt -l .)" && ./scripts/proto.sh && git diff --exit-code
+      # NaiveProxy's static library links on Linux only with Chromium's toolchain; this loads the shared one its module carries instead.
+      - if: matrix.os == 'ubuntu-latest'
+        run: |
+          lib=$(go mod download -json github.com/sagernet/cronet-go/lib/linux_amd64 | jq -r .Dir)
+          [ -f "$lib/libcronet.so" ]
+          echo "LD_LIBRARY_PATH=$lib" >> "$GITHUB_ENV"
+          echo "TAGS=$TAGS,with_purego" >> "$GITHUB_ENV"
+      # Without the tags it must still compile, tests too; what runs without them runs with them as well.
       - run: go vet ./...
-      - run: go vet -tags $TAGS ./...
+      # Includes go vet with the tags (govet). On both systems: each has files the other does not compile.
       - uses: golangci/golangci-lint-action@v8
         with:
           version: v2.16
           args: --build-tags ${{ env.TAGS }}
-      - run: go test -race ./...
-      # Tests that hit a race inside sing-box run without -race (see "Known upstream races" in CLAUDE.md); everything else keeps it.
+      # Linux looks for races; macOS, whose minutes cost ten times as much in a private repository, runs every test without the detector,
+      # except the packages that are mostly macOS code.
+      # Tests that hit a race inside sing-box are skipped under -race and so run on macOS only (see "Known upstream races" in CLAUDE.md).
       # The race is real in the service too (clashmode.Manager.SetMode writes the mode unlocked): skipping it here only keeps CI
       # meaningful until sing-box fixes it.
-      - run: go test -race -tags $TAGS -skip "$UPSTREAM_RACES" ./...
-      - run: go test -tags $TAGS -run "$UPSTREAM_RACES" .
+      - if: matrix.os == 'ubuntu-latest'
+        run: go test -race -tags $TAGS -skip "$UPSTREAM_RACES" ./...
+      - if: matrix.os == 'macos-latest'
+        run: go test -tags $TAGS ./... && go test -race ./platform/killswitch ./platform/netbind ./platform/ipc ./platform/sysdns ./platform/service
 
+  # The systems no other job compiles for (macOS and Android are built above and below, with cgo as they ship).
   cross:
-    strategy:
-      matrix:
-        include:
-          - {goos: linux, goarch: amd64}
-          - {goos: windows, goarch: amd64}
-          - {goos: android, goarch: arm64}
-          - {goos: darwin, goarch: arm64}
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
+      # Its own cache: setup-go's has one key per go.sum, so the first job to finish would fill it with a build the tests cannot use.
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
-      - run: go build -tags $TAGS ./...
-        env:
-          GOOS: ${{ matrix.goos }}
-          GOARCH: ${{ matrix.goarch }}
-          CGO_ENABLED: "0"
+          cache: false
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cache/go-build
+            ~/go/pkg/mod
+          key: cross-${{ hashFiles('go.sum') }}
+      - run: for os in linux windows; do echo "$os"; GOOS=$os GOARCH=amd64 CGO_ENABLED=0 go build -tags "$TAGS,with_purego" ./... || exit 1; done
 
   # The Android library, built the way the app's release builds it, so a change that breaks gomobile (a dependency gobind needs
   # dropped from go.mod, a Go or NDK change) fails here and not in an app release. The fork's version comes from go.mod.
   android-bind:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
+          cache: false
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cache/go-build
+            ~/go/pkg/mod
+          key: android-bind-${{ hashFiles('go.sum') }}
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -72,5 +97,5 @@ jobs:
           v=$(go list -m -f '{{.Version}}' github.com/sagernet/gomobile)
           go install github.com/sagernet/gomobile/cmd/gomobile@$v github.com/sagernet/gomobile/cmd/gobind@$v
           export ANDROID_NDK_HOME="${ANDROID_NDK_HOME:-$(ls -d "$ANDROID_HOME"/ndk/* | tail -1)}"
-          gomobile bind -o "$RUNNER_TEMP/core.aar" -target android/arm64 -androidapi 24 \
+          gomobile bind -trimpath -ldflags "-s -w -extldflags=-Wl,--pack-dyn-relocs=android" -o "$RUNNER_TEMP/core.aar" -target android/arm64 -androidapi 24 \
             -javapkg=app.splitroute -libname=splitroutecore -tags $TAGS ./platform/mobile

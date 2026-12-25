@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"net"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -58,6 +59,8 @@ const SelectorTag = "selected"
 const (
 	TunAddress = "172.19.0.1/30"
 	TunDNSAddr = "172.19.0.2"
+
+	tunAddress6 = "fdfe:dcba:9876::1/126"
 )
 
 // bootstrapTag is the DNS server that finds proxy tunnels' servers by name: a chain (ChainDNSType) of BootstrapMembers.
@@ -160,7 +163,7 @@ func (c Config) Mode() string {
 			if t.ID == id && len(t.Bypass) > 0 && c.Pool == nil {
 				return bypassMode(id)
 			}
-			if t.ID == id && t.UsesServerDNS() {
+			if t.ID == id && c.asksPushed(t) {
 				return selectedMode(id)
 			}
 		}
@@ -178,6 +181,12 @@ func (c Config) DefaultID() string {
 
 // UsesServerDNS reports whether t asks the DNS resolvers its OpenVPN server pushes (the default) and not the settings' resolver.
 func (t Tunnel) UsesServerDNS() bool { return t.Protocol == "openvpn" && !t.NoServerDNS }
+
+// asksPushed reports whether the final route through t asks the resolvers its server pushes: not with WARP after the servers, where the
+// server must not see the names.
+func (c Config) asksPushed(t Tunnel) bool {
+	return t.UsesServerDNS() && (c.Warp == nil || !c.Warp.After)
+}
 
 // Build returns the sing-box config for c. It is pure and deterministic, and it
 // does not depend on any list's entries (they live in rule-set files), so
@@ -208,6 +217,7 @@ func BuildRoutes(c Config) ([]byte, []RuleOrigin, error) {
 	}
 
 	var endpoints []map[string]any
+	var endpointTags []string
 	outbounds := []map[string]any{{"type": "direct", "tag": "direct"}}
 	// The resolver the tunnels use (DNS.Remote and DNS.Type): one for the selector and one through each tunnel. It is a transport of
 	// the engine's own ("splitroute-live") that holds the real one, so a change of address or protocol is a swap inside the running
@@ -216,7 +226,23 @@ func BuildRoutes(c Config) ([]byte, []RuleOrigin, error) {
 	remoteServer := func(tag, detour string) map[string]any {
 		return map[string]any{"type": LiveDNSType, "tag": tag, "detour": detour, "resolver": bootstrapTag}
 	}
-	dnsServers := []map[string]any{{"type": "local", "tag": "local"}, remoteServer(dnsSelectorTag, SelectorTag),
+	// What names no tunnel goes to the selector, or into WARP when that comes after the servers (and through the selector from there).
+	main := SelectorTag
+	plain := false // whether something goes through plainTag
+	if c.Warp != nil {
+		o, err := c.Warp.endpoint(c)
+		if err != nil {
+			return nil, nil, err
+		}
+		endpoints, endpointTags = append(endpoints, o), append(endpointTags, WarpTag)
+		plain = o["detour"] == plainTag
+		if c.Warp.After {
+			main = WarpTag
+		} else {
+			outbounds = append(outbounds, map[string]any{"type": "selector", "tag": warpHopTag, "outbounds": []string{WarpTag}})
+		}
+	}
+	dnsServers := []map[string]any{{"type": "local", "tag": "local"}, remoteServer(dnsSelectorTag, main),
 		{"type": LiveDNSType, "tag": DirectTag, "direct": true, "resolver": bootstrapTag}}
 	// The servers' own names are looked up here: direct (not through a tunnel, which isn't up yet), public resolvers in turn.
 	dnsServers = append(dnsServers, bootstrapServers()...)
@@ -246,6 +272,7 @@ func BuildRoutes(c Config) ([]byte, []RuleOrigin, error) {
 		if t.Via != "" {
 			hop = TunnelTag(t.Via)
 		}
+		beforeWarp := t.Via == "" && c.Warp != nil && !c.Warp.After // the first hop of a chain goes through WARP
 		if stls != nil {
 			// sing-box reads the key without regard to case, so the server's address is read the same way here.
 			server, _ := getFold(o, "server")
@@ -259,6 +286,9 @@ func BuildRoutes(c Config) ([]byte, []RuleOrigin, error) {
 				front["detour"] = hop
 			} else {
 				front["domain_resolver"] = resolver
+				if beforeWarp {
+					front["detour"] = warpHopTag
+				}
 			}
 			outbounds = append(outbounds, front)
 			hop = stlsTag(t.ID)
@@ -266,11 +296,20 @@ func BuildRoutes(c Config) ([]byte, []RuleOrigin, error) {
 		if hop != "" {
 			o["detour"] = hop
 		} else {
+			// With WARP before it the server's name is still looked up outside, like WARP's own address: WARP would ask the tunnels.
 			o["domain_resolver"] = resolver
+			if beforeWarp {
+				o["detour"] = warpHopTag
+			} else if t.Protocol == "masque" {
+				splitMASQUE(c, o)
+				plain = plain || o["detour"] == plainTag
+			}
 		}
+		engineOptions(t, o, resolver)
 		if p.endpoint {
 			o["system"] = false // only the engine's tun creates a device
 			endpoints = append(endpoints, o)
+			endpointTags = append(endpointTags, TunnelTag(t.ID))
 		} else {
 			outbounds = append(outbounds, o)
 		}
@@ -285,11 +324,27 @@ func BuildRoutes(c Config) ([]byte, []RuleOrigin, error) {
 	// through the old tunnel are closed, so nothing keeps using it.
 	// The pool has every tunnel as a candidate, whatever the settings: whether it carries traffic is the selector's choice, made while
 	// the engine runs (Config.Pool), so Build's output never depends on it.
+	if plain {
+		outbounds = append(outbounds, map[string]any{"type": PlainType, "tag": plainTag})
+	}
 	outbounds = append(outbounds, map[string]any{"type": PoolType, "tag": PoolTag, "outbounds": members})
 	outbounds = append(outbounds, map[string]any{"type": "selector", "tag": SelectorTag, "outbounds": append(slices.Clone(members), PoolTag), "interrupt_exist_connections": true})
 
-	tun := c.Inbound.Mode != "proxy"
-	routeRules := []map[string]any{{"action": "sniff"}}
+	tun := c.Inbound.Mode == "" || c.Inbound.Mode == "tun"
+	proxy := c.Inbound.Port != 0 // the proxy listens, in the tun's place or beside it
+	var routeRules []map[string]any
+	if proxy {
+		if r := c.DNS.resolveLocalNames(); r != nil {
+			routeRules = append(routeRules, r) // first: the rules after it see the address
+		}
+		routeRules = append(routeRules, sharedProxyRules(c.Inbound)...)
+	}
+	if len(endpointTags) > 0 {
+		// A VPN's other side can open connections to this device's address in it, which sing-box takes to the loopback, and to anything
+		// this device reaches: nothing may come in through a tunnel.
+		routeRules = append(routeRules, map[string]any{"inbound": endpointTags, "action": "reject"})
+	}
+	routeRules = append(routeRules, map[string]any{"action": "sniff"})
 	if c.BlockSTUN { // right after the sniff that names the protocol, before any list can send a STUN probe anywhere
 		routeRules = append(routeRules, map[string]any{"protocol": "stun", "action": "reject"})
 	}
@@ -308,18 +363,34 @@ func BuildRoutes(c Config) ([]byte, []RuleOrigin, error) {
 			routeRules = append(routeRules, map[string]any{"ip_version": 6, "action": "reject"})
 		}
 	}
-	programs := false
-	for _, l := range c.Lists {
-		programs = programs || l.Programs
-	}
 	ruleSets, dnsRules := []map[string]any{}, []map[string]any{}
 	if tun && c.BlockIPv6 {
 		// What applications ask (through the hijack): no IPv6 address for any name. A lookup the engine makes for a
 		// server's name names its resolver and skips these rules, so servers on IPv6-only networks are still found.
 		dnsRules = append(dnsRules, map[string]any{"query_type": []string{"AAAA"}, "action": "predefined", "rcode": "NOERROR"})
 	}
+	localServers, localRules := c.DNS.localNames()
+	dnsServers, dnsRules = append(dnsServers, localServers...), append(dnsRules, localRules...)
+	// Apple devices ask over and over which services are announced for their own networks' addresses. No DNS server knows, and through a
+	// tunnel the question told the server about the local network and often waited until it timed out: answered here.
+	dnsRules = append(dnsRules, map[string]any{"domain_regex": []string{`^(b|db|r|dr|lb)\._dns-sd\._udp\..+\.(in-addr|ip6)\.arpa$`}, "action": "predefined", "rcode": "NXDOMAIN"})
 	with := func(cond, extra map[string]any) map[string]any {
 		r := map[string]any{}
+		if cond["type"] == "logical" || cond["invert"] == true {
+			// What extra matches by goes beside such a condition, not into it.
+			match, action := map[string]any{}, map[string]any{}
+			for k, v := range extra {
+				if k == "query_type" || k == "match_response" || k == "response_rcode" {
+					match[k] = v
+				} else {
+					action[k] = v
+				}
+			}
+			if len(match) > 0 {
+				cond = map[string]any{"type": "logical", "mode": "and", "rules": []map[string]any{cond, match}}
+			}
+			extra = action
+		}
 		for k, v := range cond {
 			r[k] = v
 		}
@@ -371,6 +442,11 @@ func BuildRoutes(c Config) ([]byte, []RuleOrigin, error) {
 		ruleSets = append(ruleSets, map[string]any{"type": "local", "tag": tag, "format": format, "path": path})
 		return tag
 	}
+	if c.UsesNetworkType() && !NativeNetworkType() {
+		for _, k := range NetworkTypes {
+			declare(NetworkSet(k), ruleset.Path(dir, NetworkSet(k)))
+		}
+	}
 	// Unordered, the lists go by action, block beating direct beating tunnel; ordered, in one pass in their own order.
 	tiers := []rules.Action{rules.Block, rules.Direct, rules.Tunnel}
 	if c.Ordered {
@@ -406,15 +482,16 @@ func BuildRoutes(c Config) ([]byte, []RuleOrigin, error) {
 					byAddress, byAddressIDs = append(byAddress, r), append(byAddressIDs, l.ID)
 				}
 			}
-			dnsTwin := func(server string) {
+			dnsCond := func() map[string]any {
+				twin := ""
 				if hasSet {
-					dnsRules = append(dnsRules, map[string]any{"rule_set": []string{declare(l.ID+"-dns", ruleset.DNSPath(dir, l.ID))}, "action": "route", "server": server})
+					twin = l.ID + "-dns"
 				}
-			}
-			dnsTwinVia := func(id string) {
-				if hasSet {
-					viaTunnel(map[string]any{"rule_set": []string{declare(l.ID+"-dns", ruleset.DNSPath(dir, l.ID))}}, id)
+				cond := dnsMatch(l.Match, twin)
+				if cond != nil && hasSet {
+					declare(twin, ruleset.DNSPath(dir, l.ID))
 				}
+				return cond
 			}
 			switch l.Action {
 			case rules.Block:
@@ -423,15 +500,19 @@ func BuildRoutes(c Config) ([]byte, []RuleOrigin, error) {
 				add(map[string]any{"action": "route", "outbound": "direct"})
 				// Names the user wants direct resolve on the physical network (right answers
 				// for local services); everything else resolves through the tunnel.
-				dnsTwin(DirectTag)
+				if cond := dnsCond(); cond != nil {
+					dnsRules = append(dnsRules, with(cond, map[string]any{"action": "route", "server": DirectTag}))
+				}
 			case rules.Tunnel:
-				target := SelectorTag
+				target := main
 				if l.Tunnel != "" {
 					target = TunnelTag(l.Tunnel)
 				}
 				add(map[string]any{"action": "route", "outbound": target})
 				if l.Tunnel != "" { // the selector's resolver is the final one anyway
-					dnsTwinVia(l.Tunnel)
+					if cond := dnsCond(); cond != nil {
+						viaTunnel(cond, l.Tunnel)
+					}
 				}
 			}
 		}
@@ -452,7 +533,7 @@ func BuildRoutes(c Config) ([]byte, []RuleOrigin, error) {
 	// no list matched is looked up, by the DNS rules like an application's own query, and the lists with addresses are checked again.
 	// The outbound is then handed the addresses, and a name that can't be looked up fails, both as in a tun without FakeIP, where the
 	// application looks the name up itself. IPv4 first: a server without IPv6 can't reach the other.
-	if len(byAddress) > 0 && (!tun || fake) {
+	if len(byAddress) > 0 && (proxy || fake) {
 		routeRules = append(routeRules, map[string]any{"action": "resolve", "strategy": "prefer_ipv4"})
 		for i, id := range byAddressIDs {
 			listOf[len(routeRules)+i] = id
@@ -471,7 +552,7 @@ func BuildRoutes(c Config) ([]byte, []RuleOrigin, error) {
 	routeRules = append(routeRules,
 		map[string]any{"clash_mode": ModeDirect, "action": "route", "outbound": "direct"},
 		map[string]any{"clash_mode": ModeBlock, "action": "reject"},
-		map[string]any{"clash_mode": ModeNeutral, "action": "route", "outbound": SelectorTag})
+		map[string]any{"clash_mode": ModeNeutral, "action": "route", "outbound": main})
 	dnsRules = append(dnsRules, map[string]any{"clash_mode": ModeDirect, "action": "route", "server": DirectTag}) // it resolves on the physical network too
 	for _, t := range c.Tunnels {
 		routeRules = append(routeRules, map[string]any{"clash_mode": finalMode(t.ID), "action": "route", "outbound": TunnelTag(t.ID)})
@@ -480,7 +561,8 @@ func BuildRoutes(c Config) ([]byte, []RuleOrigin, error) {
 	fakeFirst(map[string]any{"clash_mode": ModeNeutral})
 	for _, t := range c.Tunnels { // the default tunnel is final: its pushed resolvers first, then the selector's
 		modes := []string{}
-		if serverDNS[t.ID] {
+		pushed := c.asksPushed(t)
+		if pushed {
 			modes = append(modes, selectedMode(t.ID))
 		}
 		if len(t.Bypass) > 0 {
@@ -488,7 +570,7 @@ func BuildRoutes(c Config) ([]byte, []RuleOrigin, error) {
 		}
 		for _, m := range modes {
 			fakeFirst(map[string]any{"clash_mode": m})
-			if serverDNS[t.ID] {
+			if pushed {
 				pushedFirst(map[string]any{"clash_mode": m}, t.ID)
 			}
 		}
@@ -500,43 +582,70 @@ func BuildRoutes(c Config) ([]byte, []RuleOrigin, error) {
 	}
 	route := map[string]any{
 		"default_domain_resolver": "local",
-		"find_process":            programs,
-		"rules":                   routeRules,
-		"rule_set":                ruleSets,
-		"final":                   SelectorTag,
+		// Live connections names the program of each connection. It is looked for as the connection opens: a program that sends one
+		// packet has closed its socket a moment later, and then nothing says whose it was.
+		"find_process": true,
+		"rules":        routeRules,
+		"rule_set":     ruleSets,
+		"final":        main,
 	}
-	var inbound map[string]any
-	if tun {
-		// The engine's own sockets (to the tunnels' servers) must not enter its tun.
+	var inbounds []map[string]any
+	if c.Inbound.Mode != "proxy" {
+		// The engine's own sockets (to the tunnels' servers) must not enter its tun, or the one of the engine it runs beside.
 		route["auto_detect_interface"] = true
+	}
+	if tun {
 		addresses := []string{TunAddress}
 		if c.BlockIPv6 {
-			addresses = append(addresses, "fdfe:dcba:9876::1/126") // so the system sends IPv6 into the tun, to be refused
+			addresses = append(addresses, tunAddress6) // so the system sends IPv6 into the tun, to be refused
 		}
 		stack := c.Inbound.Stack
 		if stack == "" {
 			stack = "system"
 		}
-		inbound = map[string]any{"type": "tun", "tag": "tun-in", "address": addresses, "auto_route": true, "strict_route": true, "stack": stack}
+		inbound := map[string]any{"type": "tun", "tag": "tun-in", "address": addresses, "auto_route": true, "strict_route": true, "stack": stack}
 		if c.Inbound.MTU != 0 {
 			inbound["mtu"] = c.Inbound.MTU
 		}
 		if goos == "android" && len(c.ExcludeApps) > 0 {
 			inbound["exclude_package"] = c.ExcludeApps
 		}
-	} else {
-		inbound = map[string]any{"type": "mixed", "tag": "proxy-in", "listen": c.Inbound.Listen, "listen_port": c.Inbound.Port}
-		if c.Inbound.User != "" {
-			inbound["users"] = []map[string]any{{"username": c.Inbound.User, "password": c.Inbound.Pass}}
+		if len(c.TunExclude) > 0 {
+			inbound["route_exclude_address"] = c.TunExclude
 		}
+		c.UDPNAT.apply(inbound)
+		inbounds = append(inbounds, inbound)
+	}
+	if proxy {
+		listen := func(typ, tag string, port int) {
+			inbound := map[string]any{"type": typ, "tag": tag, "listen": c.Inbound.Listen, "listen_port": port}
+			if c.Inbound.User != "" {
+				inbound["users"] = []map[string]any{{"username": c.Inbound.User, "password": c.Inbound.Pass}}
+			}
+			inbounds = append(inbounds, inbound)
+		}
+		listen("mixed", proxyTags[0], c.Inbound.Port)
+		if c.Inbound.HTTPPort != 0 {
+			listen("http", proxyTags[1], c.Inbound.HTTPPort)
+		}
+	}
+	dns := map[string]any{"servers": dnsServers, "rules": dnsRules, "final": dnsSelectorTag}
+	if c.DNS.NoCache {
+		dns["disable_cache"] = true
+	}
+	if c.DNS.CacheSize != 0 {
+		dns["cache_capacity"] = c.DNS.CacheSize
+	}
+	if c.DNS.Stale {
+		dns["optimistic"] = true
 	}
 	cfg := map[string]any{
 		"log": map[string]any{"level": level, "timestamp": true},
 		// Servers' certificates are checked against Chrome's root list, not the system's: a stale or odd OS store (an old macOS) must not
 		// fail a handshake a browser would accept.
 		"certificate": map[string]any{"store": "chrome"},
-		"dns":         map[string]any{"servers": dnsServers, "rules": dnsRules, "final": dnsSelectorTag},
-		"inbounds":    []map[string]any{inbound},
+		"dns":         dns,
+		"inbounds":    inbounds,
 		"outbounds":   outbounds,
 		"route":       route,
 		// sing-box turns a cache file on by itself when the host passes a log writer (the
@@ -572,6 +681,28 @@ func BuildRoutes(c Config) ([]byte, []RuleOrigin, error) {
 	return built, origins, err
 }
 
+// proxyTags are the proxy's inbounds: SOCKS and HTTP, and HTTP alone. The supervisor knows a proxy that can't listen by their common start.
+var proxyTags = []string{"proxy-in", "proxy-in-http"}
+
+// sharedProxyRules guard a proxy other devices can reach; none for one on the loopback. Another device never gets to this one's loopback,
+// where services trust whoever connects (a name that resolves there is not caught: names are not looked up for this). Without a login only
+// private addresses are served, so a machine with a public address is not an open proxy to the internet.
+func sharedProxyRules(in Inbound) []map[string]any {
+	if ip := net.ParseIP(in.Listen); ip == nil || ip.IsLoopback() {
+		return nil
+	}
+	and := func(a, b map[string]any) map[string]any {
+		return map[string]any{"type": "logical", "mode": "and", "rules": []map[string]any{a, b}, "action": "reject"}
+	}
+	out := []map[string]any{and(
+		map[string]any{"inbound": proxyTags, "ip_cidr": []string{"127.0.0.0/8", "0.0.0.0/8", "::/127", "::ffff:127.0.0.0/104"}, "domain": []string{"localhost"}, "domain_suffix": []string{".localhost"}},
+		map[string]any{"source_ip_cidr": []string{"127.0.0.0/8", "::1/128"}, "invert": true})}
+	if in.User == "" {
+		out = append(out, and(map[string]any{"inbound": proxyTags}, map[string]any{"source_ip_is_private": true, "invert": true}))
+	}
+	return out
+}
+
 // matchRule is the condition of a list's route rule: its rule-set, plus the route-level fields of m (nil: the rule-set alone).
 // "and" is one rule whose fields must all match; "or" is a logical rule over one rule per field; Invert negates the whole.
 func matchRule(m *RouteMatch, setTag string) map[string]any {
@@ -591,37 +722,24 @@ func matchRule(m *RouteMatch, setTag string) map[string]any {
 	if m.IPVersion != 0 {
 		subs = append(subs, map[string]any{"ip_version": m.IPVersion})
 	}
-	switch {
-	case len(subs) == 1 || m.And:
-		r := map[string]any{}
-		for _, sub := range subs {
-			for k, v := range sub {
-				r[k] = v
-			}
-		}
-		if m.Invert {
-			r["invert"] = true
-		}
-		return r
-	}
-	r := map[string]any{"type": "logical", "mode": "or", "rules": subs}
-	if m.Invert {
-		r["invert"] = true
-	}
-	return r
+	return combine(append(subs, m.NetworkMatch.conditions()...), m.And, m.Invert)
 }
 
 // fingerprintProtocols are the protocols whose TLS runs over TCP, where uTLS applies (QUIC protocols can't use it).
 var fingerprintProtocols = map[string]bool{"vless": true, "vmess": true, "trojan": true}
 
 // applyFragment turns TLS fragmentation on for a tunnel that uses TLS over TCP and set neither key itself. sing-box's Reality client
-// does not fragment, so on a Reality tunnel the keys do nothing.
+// does not fragment, so on a Reality tunnel the keys do nothing. sing-box takes one method and refuses a config with both keys on, so
+// where both are asked for (here, or by a saved server) the TCP one stays.
 func applyFragment(protocol string, o map[string]any, fragment, record bool) {
-	if (!fragment && !record) || !fingerprintProtocols[protocol] {
-		return
-	}
 	tls, ok := o["tls"].(map[string]any)
 	if !ok || tls["enabled"] != true {
+		return
+	}
+	if f := tls["fragment"]; f != nil && f != false && f != "" && tls["record_fragment"] == true {
+		delete(tls, "record_fragment")
+	}
+	if (!fragment && !record) || !fingerprintProtocols[protocol] {
 		return
 	}
 	if _, own := tls["fragment"]; own {
@@ -632,8 +750,7 @@ func applyFragment(protocol string, o map[string]any, fragment, record bool) {
 	}
 	if fragment {
 		tls["fragment"] = true
-	}
-	if record {
+	} else {
 		tls["record_fragment"] = true
 	}
 }

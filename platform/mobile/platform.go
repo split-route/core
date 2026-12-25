@@ -8,6 +8,7 @@ import (
 	"errors"
 	"net"
 	"net/netip"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -178,12 +179,27 @@ func netFlags(raw uint32) net.Flags {
 }
 
 // What this platform does not offer, so sing-box does it itself or leaves it off.
-func (w *platform) UnderNetworkExtension() bool                     { return false }
-func (w *platform) NetworkExtensionIncludeAllNetworks() bool        { return false }
-func (w *platform) ClearDNSCache()                                  {}
-func (w *platform) RequestPermissionForWIFIState() error            { return nil }
-func (w *platform) UsePlatformWIFIMonitor() bool                    { return false }
-func (w *platform) ReadWIFIState(context.Context) adapter.WIFIState { return adapter.WIFIState{} }
+func (w *platform) UnderAppStore() bool                      { return false }
+func (w *platform) UnderNetworkExtension() bool              { return false }
+func (w *platform) NetworkExtensionIncludeAllNetworks() bool { return false }
+func (w *platform) ClearDNSCache()                           {}
+func (w *platform) RequestPermissionForWIFIState() error     { return nil }
+
+func (w *platform) UsePlatformWIFIMonitor() bool { return true }
+
+// ReadWIFIState: sing-box asks on every change of network, whether or not a rule needs the answer; reading it counts as a use of the
+// phone's location, so without such a rule it is not read.
+func (w *platform) ReadWIFIState(context.Context) adapter.WIFIState {
+	if w.networkManager == nil || !w.networkManager.NeedWIFIState() {
+		return adapter.WIFIState{}
+	}
+	s, err := w.p.WifiState()
+	if err != nil {
+		return adapter.WIFIState{}
+	}
+	bssid, ssid, _ := strings.Cut(s, "\n")
+	return adapter.WIFIState{SSID: ssid, BSSID: adapter.NormalizeWIFIBSSID(bssid)}
+}
 
 // UsePlatformConnectionOwnerFinder: sing-box always looks for the application behind a connection on Android, and its own way (netlink
 // and /proc) is one Android refuses to applications.
@@ -196,7 +212,7 @@ func (w *platform) FindConnectionOwner(r *adapter.FindConnectionOwnerRequest) (*
 	if pkg == "" {
 		return nil, process.ErrNotFound
 	}
-	return &adapter.ConnectionOwner{UserId: -1, AndroidPackageNames: []string{pkg}}, nil
+	return &adapter.ConnectionOwner{UserId: -1, PackageNames: []string{pkg}}, nil
 }
 func (w *platform) DisableColors() bool                                       { return false }
 func (w *platform) UsePlatformNotification() bool                             { return false }
@@ -217,6 +233,10 @@ func (w *platform) UsePlatformBridge() bool               { return false }
 func (w *platform) OpenShellSession(*adapter.PlatformUser, string, []string, string, int32, int32) (adapter.ShellSession, error) {
 	return nil, errors.New("no shell")
 }
+func (w *platform) UsePlatformAutoRedirect() bool { return false }
+func (w *platform) CreateAutoRedirect(adapter.AutoRedirectOptions) (adapter.AutoRedirectSession, error) {
+	return nil, errors.New("no auto redirect")
+}
 func (w *platform) CreateBridge(adapter.BridgeOptions) (adapter.BridgeSession, error) {
 	return nil, errors.New("no bridge")
 }
@@ -234,12 +254,16 @@ func (w *platform) PhysicalInterface() (int, error) {
 }
 
 // BindControl protects the socket from the VPN: Android has no per-socket interface binding the app may use, and a protected
-// socket goes out by the default network.
-func (w *platform) BindControl(int) func(network, address string, c syscall.RawConn) error {
+// socket goes out by the default network. Android refuses that until the person has allowed the app to be a VPN. Unbound (0, the
+// VPN is off) there is nothing to bypass, so a refusal is no failure then.
+func (w *platform) BindControl(bound int) func(network, address string, c syscall.RawConn) error {
 	return func(_, _ string, c syscall.RawConn) error {
 		var perr error
 		if err := c.Control(func(fd uintptr) { perr = w.p.Protect(int32(fd)) }); err != nil {
 			return err
+		}
+		if bound == 0 {
+			return nil
 		}
 		return perr
 	}

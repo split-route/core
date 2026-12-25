@@ -183,6 +183,9 @@ func (l *liveDNS) buildOne(r config.Resolver) (adapter.DNSTransport, error) {
 	if !ok {
 		return nil, fmt.Errorf("dns: no resolver type %q", typ)
 	}
+	if typ == config.ResolverDHCP {
+		return l.registry.CreateDNSTransport(l.ctx, l.logger, l.Tag(), typ, opts)
+	}
 	body := map[string]any{"server": server}
 	if l.detour != "" {
 		body["detour"] = l.detour
@@ -190,7 +193,7 @@ func (l *liveDNS) buildOne(r config.Resolver) (adapter.DNSTransport, error) {
 	if r.Port != 0 {
 		body["server_port"] = r.Port
 	}
-	if typ == "https" {
+	if config.HasDNSPath(typ) {
 		path := r.Path
 		if path == "" {
 			path = "/dns-query"
@@ -301,6 +304,8 @@ func newContext(d config.DNS) (context.Context, *dnsSettings) {
 	boxDNS.RegisterTransport[systemOptions](reg, config.SystemDNSType, newSystemDNS)
 	obs := include.OutboundRegistry()
 	registerPool(obs)
+	registerSelector(obs)
+	registerPlain(obs)
 	ctx := box.Context(context.Background(), include.InboundRegistry(), obs, include.EndpointRegistry(), reg,
 		include.ServiceRegistry(), include.CertificateProviderRegistry())
 	service.MustRegisterPtr(ctx, &poolState{picker: pool.New()})

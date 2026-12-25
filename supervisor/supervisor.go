@@ -33,10 +33,12 @@ import (
 // are platform firewalls (pf, WFP, nftables) or, where the OS owns it, a no-op
 // that reports not armed.
 type KillSwitch interface {
-	// Set arms or disarms it. An error stops the apply: the VPN never comes up unprotected.
-	Set(on, lan bool) error
-	// Restore re-arms it from what was recorded before a restart. It runs first at start.
-	Restore()
+	// Set arms or disarms it. exclude are the networks the tun leaves out: armed, it lets them pass. An error stops the apply: the VPN
+	// never comes up unprotected.
+	Set(on, lan bool, exclude []netip.Prefix) error
+	// Restore re-arms it from what was recorded before a restart. It runs first at start. True: it is armed only for the service's own
+	// replacement, whatever the setting, until the VPN is back.
+	Restore() (updating bool)
 	// Status is whether it is armed, and why the last change failed.
 	Status() (armed bool, err string)
 }
@@ -79,22 +81,25 @@ type Config struct {
 }
 
 type Supervisor struct {
-	version string
-	host    *host
-	ks      *killGuard // the platform kill switch, with the restart barrier
-	net     Network
-	cleanup func()
-	traffic *trafficLog // what the engine carried, by time (see trafficlog.go)
-	auto    *autoCtl    // auto select: tests the members and moves the default route (auto.go)
-	tests   *testLog
-	hub     *hub        // the events Watch sends (hub.go)
-	exit    *exitCtl    // the address the internet sees, looked up by the service (exitcache.go)
-	exits   *exitsCtl   // where each server's own traffic leaves (exits.go)
-	workDir string      // the engine's files; the CDN list refreshed from the network is kept here
-	latency *latencyCtl // the default tunnel's latency, measured on a schedule (latency.go)
-	bootID  string      // new for every run: the app sends its snapshot when this changes
+	speeding sync.Mutex // held by the speed test that runs
+	version  string
+	host     *host
+	ks       *killGuard // the platform kill switch, with the restart barrier
+	net      Network
+	cleanup  func()
+	traffic  *trafficLog // what the engine carried, by time (see trafficlog.go)
+	auto     *autoCtl    // auto select: tests the members and moves the default route (auto.go)
+	tests    *testLog
+	hub      *hub        // the events Watch sends (hub.go)
+	exit     *exitCtl    // the address the internet sees, looked up by the service (exitcache.go)
+	exits    *exitsCtl   // where each server's own traffic leaves (exits.go)
+	workDir  string      // the engine's files; the CDN list refreshed from the network is kept here
+	warp     *warpCheck  // whether WARP carries traffic (warpcheck.go)
+	latency  *latencyCtl // the default tunnel's latency, measured on a schedule (latency.go)
+	bootID   string      // new for every run: the app sends its snapshot when this changes
 
 	applyMu   sync.Mutex                 // one Apply at a time
+	restored  sync.Once                  // the kill switch's Restore: before the first Apply, whichever of it and Run comes first
 	listsSig  string                     // fingerprint of the lists last written, so a repeated snapshot rewrites nothing
 	mu        sync.Mutex                 // below
 	routing   routingState               // what the last snapshot said about lists and routes, for route_test
@@ -150,12 +155,16 @@ func New(c Config) (*Supervisor, error) {
 	loadCDN(c.WorkDir)
 	s.workDir = c.WorkDir
 	s.latency = newLatencyCtl(latencyMeasurer{s})
+	s.warp = newWarpCheck(s)
 	s.exit = newExitCtl(exitMeasurer{s})
 	s.exits = newExitsCtl(s.lookupVia)
 	s.exits.load(filepath.Join(c.WorkDir, "exits.json"))
 	h.tested = s.exits.enqueue
 	s.auto.cachePath = autoCachePath(c.WorkDir)
-	h.poolFail = s.auto.memberFailed
+	h.dialFail = func(id string) {
+		s.auto.memberFailed(id) // auto select tests it and moves
+		s.latency.failed(id)    // no auto select: measured, and the person is told when it is down
+	}
 	return s, nil
 }
 
@@ -170,8 +179,10 @@ func (a *Supervisor) Status() api.Status {
 		s.ConnectedSince = t.UnixMilli()
 	}
 	s.KillSwitch.Armed, s.KillSwitch.Error = a.ks.Status()
+	s.ProxyError = a.host.proxyError()
 	s.Auto = a.auto.status()
 	s.Latency = a.latency.status()
+	s.Warp = a.warp.status(a.host.warpWanted())
 	s.Exit = a.exit.status()
 	s.Exits = a.exits.snapshot()
 	s.Tested = a.tests.snapshot()
@@ -223,8 +234,9 @@ func (a *Supervisor) Run(ctx context.Context) error {
 	go cdnLoop(ctx, a.workDir)
 	go a.auto.run(ctx)
 	go a.latency.loop(ctx)
+	go a.warp.loop(ctx)
 	go a.exit.loop(ctx)
-	a.ks.Restore()
+	a.restored.Do(a.ks.Restore)
 	if a.host.sysDNS != nil {
 		a.host.sysDNS.Restore()
 	}

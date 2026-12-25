@@ -64,9 +64,21 @@ func TestInstallOrderOnDarwin(t *testing.T) {
 	if wrote != "/Library/LaunchDaemons/io.github.aliraghebi.splitroute-next.plist" {
 		t.Errorf("wrote %s", wrote)
 	}
-	want := []string{"/bin/launchctl bootout system/io.github.aliraghebi.splitroute-next", "/bin/launchctl print system/io.github.aliraghebi.splitroute-next", "/bin/launchctl bootstrap system " + wrote}
+	want := []string{copied[1] + " version", "/bin/launchctl bootout system/io.github.aliraghebi.splitroute-next", "/bin/launchctl print system/io.github.aliraghebi.splitroute-next", "/bin/launchctl bootstrap system " + wrote}
 	if strings.Join(calls, "|") != strings.Join(want, "|") {
 		t.Errorf("calls = %v", calls)
+	}
+}
+
+func TestAProgramThatDoesNotStartLeavesTheOldServiceRunning(t *testing.T) {
+	r := func(_ string, args ...string) (string, error) {
+		if args[0] != "version" {
+			t.Errorf("ran %v", args)
+		}
+		return "", errors.New("killed")
+	}
+	if err := install("darwin", Spec{Name: "ok", Binary: "/x"}, r, func(string, []byte, os.FileMode) error { return nil }, func(string, string) error { return nil }); err == nil {
+		t.Error("no error")
 	}
 }
 
@@ -153,10 +165,13 @@ func TestInstallWaitsForTheOldServiceAndRetriesTheBootstrap(t *testing.T) {
 			boots++
 			return "Bootstrap failed: 5", errors.New("exit 5")
 		}
+		if args[0] == "version" {
+			return "v1", nil
+		}
 		return "", errors.New("gone")
 	}
 	err = install("darwin", Spec{Name: "ok", Binary: "/x"}, always, func(string, []byte, os.FileMode) error { return nil }, func(string, string) error { return nil })
-	if err == nil || boots != 6 {
+	if err == nil || boots != 24 {
 		t.Errorf("err=%v boots=%d", err, boots)
 	}
 }

@@ -131,6 +131,27 @@ func TestApply(t *testing.T) {
 	}
 }
 
+// A server that is WARP gets its protocol and options from the account's keys; keys that make no connection refuse the snapshot.
+func TestApplyWarpServer(t *testing.T) {
+	f := &fake{}
+	c, _ := dial(t, f)
+	keys := []byte(`{"tunnel":"wireguard","private_key":"QCAtMbFsY0xM0xqWq0dfWlBOvYJxLXmGVkFxXQAAAEA=","peer_key":"bmXOC+F1FxEMF9dyiK2H5/1SUtzH0JuVo51h2wPfgyo=","reserved":"AQID","v4":"172.16.0.2","v6":"2606:4700:110::2"}`)
+	snap := func(w *pb.WarpSpec) *pb.ApplyRequest {
+		return &pb.ApplyRequest{Snapshot: &pb.Snapshot{Selected: "warp", Tunnels: []*pb.TunnelSpec{{Id: "warp", Name: "WARP", Protocol: "warp", Warp: w}}}}
+	}
+	if _, err := c.Apply(context.Background(), snap(&pb.WarpSpec{Protocol: "wireguard", Keys: keys, Server: "162.159.193.1", Port: 500})); err != nil {
+		t.Fatal(err)
+	}
+	if s := f.applied.Tunnels[0]; !s.Warp || s.Protocol != "wireguard" || !strings.Contains(string(s.Options), `"address":"162.159.193.1"`) {
+		t.Errorf("%+v", s)
+	}
+	for _, w := range []*pb.WarpSpec{{Protocol: "h2", Keys: keys}, {Protocol: "wireguard"}, nil} {
+		if _, err := c.Apply(context.Background(), snap(w)); err == nil || strings.Contains(err.Error(), "QCAtMb") {
+			t.Errorf("%v: %v", w, err)
+		}
+	}
+}
+
 // A real snapshot passes grpc's 4 MB default.
 func TestApplyBigSnapshot(t *testing.T) {
 	f := &fake{}

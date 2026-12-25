@@ -10,19 +10,23 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"net"
 	"os"
 	"os/signal"
 	"path/filepath"
 	"runtime"
 	"syscall"
+	"time"
 
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/credentials/insecure"
 
 	"github.com/split-route/core/platform/ipc"
 	"github.com/split-route/core/platform/killswitch"
 	"github.com/split-route/core/platform/service"
 	"github.com/split-route/core/platform/sysdns"
 	"github.com/split-route/core/supervisor/api"
+	pb "github.com/split-route/core/supervisor/api/pb/splitroute/v1"
 )
 
 // version is set at build time (-X main.version=...).
@@ -134,7 +138,59 @@ func serve(stateDir string) error {
 	defer srv.Stop()
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
+	go keepLogSmall(ctx, logPath)
+	go watchdog(ctx, aliveEvery, aliveWithin, func() { a.Status() }, func() { exitStuck(stateDir) })
 	return a.run(ctx)
+}
+
+// install puts this binary in as the service. Traffic that would leave outside the tunnel is blocked from before the old one stops until
+// the new one has the VPN back up, if this service carries it now; a new one that does not come up must not leave the machine blocked.
+func install(self string) error {
+	lift := func() error { return nil }
+	sock := ipc.SockPath(runtime.GOOS, name)
+	if runtime.GOOS == "darwin" && connected(sock) {
+		var err error
+		if lift, err = killswitch.NewPF(defaultState, killswitch.Anchor(name)).HoldForUpdate(); err != nil {
+			log.Printf("blocking traffic during the update: %v (it goes ahead without)", err)
+		}
+	}
+	err := service.Install(service.Spec{Name: name, Binary: self})
+	if err == nil {
+		err = answers(sock, 20*time.Second)
+	}
+	if err != nil {
+		if e := lift(); e != nil {
+			log.Printf("kill switch rules: %v", e)
+		}
+	}
+	return err
+}
+
+// connected is whether the service at the socket runs the VPN. Asked of it, not told by the tun alone: another sing-box app's has the
+// same address.
+func connected(path string) bool {
+	cc, err := grpc.NewClient("unix://"+path, grpc.WithTransportCredentials(insecure.NewCredentials()))
+	if err != nil {
+		return false
+	}
+	defer cc.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	s, err := pb.NewSupervisorClient(cc).Status(ctx, &pb.StatusRequest{})
+	return err == nil && s.GetRunning()
+}
+
+// answers waits until something listens on the socket.
+func answers(path string, limit time.Duration) error {
+	for end := time.Now().Add(limit); ; time.Sleep(50 * time.Millisecond) {
+		c, err := net.Dial("unix", path)
+		if err == nil {
+			return c.Close()
+		}
+		if time.Now().After(end) {
+			return fmt.Errorf("the new service does not answer: %w", err)
+		}
+	}
 }
 
 // manage installs or removes the system service.
@@ -144,7 +200,7 @@ func manage(what string) error {
 		if err != nil {
 			return err
 		}
-		return service.Install(service.Spec{Name: name, Binary: self})
+		return install(self)
 	}
 	// The firewall rules outlive the service by design: removing the service without removing them would leave the network
 	// blocked with nobody to lift it.

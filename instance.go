@@ -49,10 +49,11 @@ type Instance struct {
 	built                   []byte                    // the sing-box config the running instance was built from
 	inst                    *box.Box
 	stats                   *statsTracker           // counts what this instance carries (see Stats)
+	end                     context.CancelFunc      // ends the context inst runs in; see closeEngine
 	guardHold, guardRelease func()                  // see SetRestartGuard
 	dnsRouter               adapter.DNSRouter       // to drop its cache when the resolver changes
 	pool                    *poolState              // the pool outbound's settings (pool_outbound.go); nil while stopped
-	poolFail                func(id string)         // told when a connection fails through a pool member; kept across restarts
+	dialFail                func(id string)         // told when a connection fails through a pool member; kept across restarts
 	dns                     *dnsSettings            // the resolver the tunnels use, swapped live (see dns_live.go); nil while stopped
 	modes                   *clashmode.Manager      // the run-time mode (Config.Mode); nil while stopped
 	flows                   *trafficcontrol.Manager // the connections open, so a change of the final route can end them
@@ -122,10 +123,15 @@ func (e *Instance) emit(ev status.Event) {
 	}
 }
 
-// logWriter hands sing-box's log lines to the events channel.
+// logWriter hands sing-box's log lines to the events channel. sing-box calls it with every line there is, whatever the config's level:
+// the debug ones (a dozen for a connection) are dropped here. Lines only get the first half of the channel, so a burst of them can't
+// push out a tunnel's change of state.
 type logWriter struct{ e *Instance }
 
 func (w logWriter) WriteMessage(level log.Level, message string) {
+	if level > log.LevelInfo || len(w.e.events) > cap(w.e.events)/2 {
+		return
+	}
 	w.e.emit(status.Event{Kind: status.EventLog, Level: log.FormatLevel(level), Message: message})
 }
 
@@ -180,7 +186,21 @@ func (e *Instance) start() error {
 		return err
 	}
 
-	ctx, dnsSet := newContext(e.cfg.DNS)
+	var watchNetwork func(adapter.NetworkManager)
+	if e.cfg.UsesNetworkType() && !config.NativeNetworkType() {
+		if watchNetwork, err = followNetworkType(dir); err != nil {
+			return err
+		}
+	}
+
+	base, dnsSet := newContext(e.cfg.DNS)
+	ctx, end := context.WithCancel(base) // ended by closeEngine
+	started := false
+	defer func() {
+		if !started {
+			end()
+		}
+	}()
 	if e.platform != nil {
 		service.MustRegister[adapter.PlatformInterface](ctx, e.platform)
 	}
@@ -203,17 +223,20 @@ func (e *Instance) start() error {
 		inst.Router().AppendTracker(tracker)
 	}
 	e.blocked.watch(inst.Router().Rules(), origins)
+	if watchNetwork != nil {
+		watchNetwork(service.FromContext[adapter.NetworkManager](ctx))
+	}
 	if err := inst.Start(); err != nil {
-		inst.Close()
+		_ = closeEngine(inst, end)
 		return fmt.Errorf("sing-box: %w", err)
 	}
 	// sing-box chooses the selector's first member until told otherwise: say which one.
 	e.pool = service.PtrFromContext[poolState](ctx)
-	if e.pool != nil && e.poolFail != nil {
-		e.pool.picker.SetOnFailed(e.poolFail)
+	if e.pool != nil && e.dialFail != nil {
+		e.pool.picker.SetOnFailed(e.dialFail)
 	}
 	if err := e.selectDefault(inst, e.cfg); err != nil {
-		inst.Close()
+		_ = closeEngine(inst, end)
 		e.pool = nil
 		return err
 	}
@@ -221,13 +244,13 @@ func (e *Instance) start() error {
 	e.dns, e.dnsRouter = dnsSet, service.FromContext[adapter.DNSRouter](ctx)
 	e.modes, e.flows = service.PtrFromContext[clashmode.Manager](ctx), service.PtrFromContext[trafficcontrol.Manager](ctx)
 	if err := e.setMode(e.cfg.Mode()); err != nil {
-		inst.Close()
+		_ = closeEngine(inst, end)
 		e.modes, e.flows, e.dns, e.dnsRouter = nil, nil, nil, nil
 		return err
 	}
-	e.conns = newConnections(e.flows, inst.Router().Rules(), origins, e.platform == nil)
+	e.conns = newConnections(e.flows, inst.Router().Rules(), origins)
 	wctx, cancel := context.WithCancel(context.Background())
-	e.inst, e.cancel, e.built, e.stats = inst, cancel, built, tracker
+	e.inst, e.cancel, e.built, e.stats, e.end, started = inst, cancel, built, tracker, end, true
 	if tracker != nil {
 		tracker.setEnabled(true)
 	}
@@ -384,11 +407,10 @@ func (e *Instance) stop() error {
 	e.mu.Unlock()
 	e.cancel()
 	e.wg.Wait()
-	err := e.inst.Close()
+	err := closeEngine(e.inst, e.end)
 	if e.stats != nil {
 		e.stats.setEnabled(false)
 	}
-	e.conns.close()
 	e.inst, e.cancel, e.stats, e.modes, e.flows, e.conns, e.dns, e.dnsRouter, e.pool = nil, nil, nil, nil, nil, nil, nil, nil, nil
 	e.mu.Lock()
 	e.vpn = nil
@@ -443,6 +465,11 @@ func (e *Instance) reload(cfg config.Config) (restarted bool, err error) {
 	if same && cfg.Stats && e.stats == nil {
 		same = false
 	}
+	// WARP over WireGuard keeps its session when the server under it changes, and Cloudflare doesn't answer that session from another
+	// address: nothing would pass until WireGuard gives it up, 15 seconds later. A restart makes a new one in about a second.
+	if w := cfg.Warp; same && w != nil && w.After && w.Protocol == "wireguard" && (defaultID(cfg) != defaultID(e.cfg) || !reflect.DeepEqual(cfg.Pool, e.cfg.Pool)) {
+		same = false
+	}
 	if same && e.stats != nil {
 		e.stats.setEnabled(cfg.Stats)
 	}
@@ -478,12 +505,12 @@ func (e *Instance) reload(cfg config.Config) (restarted bool, err error) {
 	return true, err
 }
 
-// OnPoolFail sets what is told when a connection fails through a member of the auto select pool. It is called from the connection's
+// OnDialFail sets what is told when a connection fails through the default tunnel, or a member of the auto select pool. It is called from the connection's
 // goroutine, so it must not block.
-func (e *Instance) OnPoolFail(fn func(id string)) {
+func (e *Instance) OnDialFail(fn func(id string)) {
 	e.life.Lock()
 	defer e.life.Unlock()
-	e.poolFail = fn
+	e.dialFail = fn
 	if e.pool != nil {
 		e.pool.picker.SetOnFailed(fn)
 	}
@@ -592,47 +619,11 @@ func (e *Instance) FetchVia(ctx context.Context, id, link string, max int64) ([]
 }
 
 func (e *Instance) fetch(ctx context.Context, id, link string, max int64) ([]byte, error) {
-	u, err := url.Parse(link)
-	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil {
-		return nil, errors.New("the address must be an https address")
-	}
-	e.life.Lock()
-	inst := e.inst
-	e.life.Unlock()
-	if inst == nil {
-		return nil, errors.New("the engine isn't running")
-	}
-	tag := config.SelectorTag
-	if id != "" {
-		tag = config.TunnelTag(id)
-	}
-	ob, ok := inst.Outbound().Outbound(tag)
-	if !ok {
-		if id != "" {
-			return nil, fmt.Errorf("tunnel %q is not loaded", id)
-		}
-		return nil, errors.New("no tunnel is selected")
-	}
-	client := &http.Client{Transport: &http.Transport{
-		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
-			return ob.DialContext(ctx, network, M.ParseSocksaddr(addr))
-		},
-		TLSHandshakeTimeout: 10 * time.Second,
-		DisableKeepAlives:   true,
-	}}
-	defer client.CloseIdleConnections()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, link, nil)
-	if err != nil {
-		return nil, err
-	}
-	resp, err := client.Do(req)
+	resp, err := e.get(ctx, id, link)
 	if err != nil {
 		return nil, err
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("the server answered HTTP %d", resp.StatusCode)
-	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, max+1))
 	if err != nil {
 		return nil, err
@@ -641,6 +632,122 @@ func (e *Instance) fetch(ctx context.Context, id, link string, max int64) ([]byt
 		return nil, fmt.Errorf("the answer is larger than %d bytes", max)
 	}
 	return body, nil
+}
+
+// Speed downloads link through tunnel id for at most long, counted from the answer's first byte (so the handshakes are not part of
+// it), and returns the speed in kbit/s. Reaching the time is not a failure: what came until then is the measurement.
+func (e *Instance) Speed(ctx context.Context, id, link string, long time.Duration) (int, error) {
+	if id == "" {
+		return 0, errors.New("a tunnel is needed")
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	resp, err := e.get(ctx, id, link)
+	if err != nil {
+		return 0, err
+	}
+	defer resp.Body.Close()
+	return measure(resp.Body, long, cancel)
+}
+
+// measure reads r to its end or for long, whichever is first; stop unblocks a read that waits.
+func measure(r io.Reader, long time.Duration, stop func()) (int, error) {
+	buf := make([]byte, 64<<10)
+	if _, err := io.ReadFull(r, buf[:1]); err != nil {
+		return 0, err
+	}
+	began := time.Now()
+	timer := time.AfterFunc(long, stop)
+	defer timer.Stop()
+	n, err := io.CopyBuffer(struct{ io.Writer }{io.Discard}, r, buf)
+	took := time.Since(began)
+	if err != nil && took < long {
+		return 0, err // cut in the middle: not a measurement
+	}
+	if n < 1<<10 || took <= 0 {
+		return 0, errors.New("too little came to measure")
+	}
+	return max(1, int(float64(n)*8/1000/took.Seconds())), nil
+}
+
+// Dial opens a connection to host:port through tunnel id ("" is the selected one).
+func (e *Instance) Dial(ctx context.Context, id, network, addr string) (net.Conn, error) {
+	ob, err := e.outbound(id)
+	if err != nil {
+		return nil, err
+	}
+	return ob.DialContext(ctx, network, M.ParseSocksaddr(addr))
+}
+
+// DialWarp opens a connection through Cloudflare WARP (Config.Warp), wherever it is. addr must be an IP address and port.
+func (e *Instance) DialWarp(ctx context.Context, network, addr string) (net.Conn, error) {
+	e.life.Lock()
+	inst := e.inst
+	e.life.Unlock()
+	if inst == nil {
+		return nil, errors.New("the engine isn't running")
+	}
+	ob, ok := inst.Outbound().Outbound(config.WarpTag)
+	if !ok {
+		return nil, errors.New("WARP isn't on")
+	}
+	return ob.DialContext(ctx, network, M.ParseSocksaddr(addr))
+}
+
+// outbound is what carries tunnel id's traffic; "" is the default route's, which is WARP when that comes after the servers.
+func (e *Instance) outbound(id string) (adapter.Outbound, error) {
+	e.life.Lock()
+	inst, behindWarp := e.inst, e.cfg.Warp != nil && e.cfg.Warp.After
+	e.life.Unlock()
+	if inst == nil {
+		return nil, errors.New("the engine isn't running")
+	}
+	tag := config.SelectorTag
+	if id != "" {
+		tag = config.TunnelTag(id)
+	} else if behindWarp {
+		tag = config.WarpTag
+	}
+	ob, ok := inst.Outbound().Outbound(tag)
+	if !ok {
+		if id != "" {
+			return nil, fmt.Errorf("tunnel %q is not loaded", id)
+		}
+		return nil, errors.New("no tunnel is selected")
+	}
+	return ob, nil
+}
+
+// get makes one HTTPS GET to link through tunnel id ("" is the selected one). The caller closes the body, which ends the connection.
+func (e *Instance) get(ctx context.Context, id, link string) (*http.Response, error) {
+	u, err := url.Parse(link)
+	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil {
+		return nil, errors.New("the address must be an https address")
+	}
+	ob, err := e.outbound(id)
+	if err != nil {
+		return nil, err
+	}
+	client := &http.Client{Transport: &http.Transport{
+		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			return ob.DialContext(ctx, network, M.ParseSocksaddr(addr))
+		},
+		TLSHandshakeTimeout: 10 * time.Second,
+		DisableKeepAlives:   true,
+	}}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, link, nil)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode != http.StatusOK {
+		resp.Body.Close()
+		return nil, fmt.Errorf("the server answered HTTP %d", resp.StatusCode)
+	}
+	return resp, nil
 }
 
 // Status returns the engine's state; tunnels are in config order.

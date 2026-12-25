@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"net/netip"
+	"strconv"
 	"strings"
 	"time"
 
@@ -29,8 +31,8 @@ type routingState struct {
 	stun     bool
 	ipv6     bool
 	ordered  bool
-	proxy    bool // a local proxy, not the tun
-	fakeIP   bool
+	proxy    bool       // a local proxy, not the tun
+	dns      config.DNS // only what decides a route: FakeIP, Hosts and MDNS
 }
 
 func (a *Supervisor) rememberRouting(s api.Snapshot) {
@@ -44,9 +46,13 @@ func (a *Supervisor) rememberRouting(s api.Snapshot) {
 			}
 		}
 	}
+	var dns config.DNS
+	if d := s.DNS; d != nil {
+		dns = config.DNS{FakeIP: d.FakeIP, Hosts: d.Hosts, MDNS: d.MDNS}
+	}
 	a.mu.Lock()
 	a.routing = routingState{known: true, tunnels: ts, bypass: bypass, selected: s.Selected, final: s.Final, quic: s.BlockQUIC && s.ListsOn, stun: s.BlockSTUN, ipv6: s.BlockIPv6,
-		ordered: s.Ordered, proxy: s.Proxy != nil, fakeIP: s.DNS != nil && s.DNS.FakeIP}
+		ordered: s.Ordered, proxy: s.Proxy != nil && !s.Proxy.Tun, dns: dns}
 	a.mu.Unlock()
 }
 
@@ -66,7 +72,7 @@ func (a *Supervisor) RouteTest(query string) (api.RouteResult, error) {
 	lists := a.host.listsCopy()
 	byName := map[string]string{}
 	var names = map[string]string{} // ID → name, to say a server by its name
-	cfg := config.Config{WorkDir: a.host.workDir, BlockQUIC: rs.quic, BlockSTUN: rs.stun, BlockIPv6: rs.ipv6, Ordered: rs.ordered, DNS: config.DNS{FakeIP: rs.fakeIP}}
+	cfg := config.Config{WorkDir: a.host.workDir, BlockQUIC: rs.quic, BlockSTUN: rs.stun, BlockIPv6: rs.ipv6, Ordered: rs.ordered, DNS: rs.dns}
 	if rs.proxy {
 		cfg.Inbound = config.Inbound{Mode: "proxy", Listen: "127.0.0.1", Port: 1080} // only the mode matters: nothing listens
 	}
@@ -240,6 +246,26 @@ func (a *Supervisor) lookupExitAddress() (api.ExitIP, error) {
 	return api.ExitIP{}, fmt.Errorf("couldn't look up the address: %w", last)
 }
 
+// asNumber is the first network number among vs: a number, or text that starts with "AS24940".
+func asNumber(vs ...any) uint32 {
+	for _, v := range vs {
+		switch v := v.(type) {
+		case float64:
+			if v > 0 && v <= math.MaxUint32 {
+				return uint32(v)
+			}
+		case string:
+			word, _, _ := strings.Cut(v, " ")
+			if d, ok := strings.CutPrefix(word, "AS"); ok {
+				if n, err := strconv.ParseUint(d, 10, 32); err == nil {
+					return uint32(n)
+				}
+			}
+		}
+	}
+	return 0
+}
+
 // parseExit reads the answer of an address service: {"ip": …, "country": "FI"} or {"ip": …, "country_code": "FI", …}.
 // Only an address and a two-letter code leave this function, whatever else the answer holds.
 func parseExit(body []byte) (api.ExitIP, error) {
@@ -250,7 +276,9 @@ func parseExit(body []byte) (api.ExitIP, error) {
 		Org          string `json:"org"`          // ipapi.co, ipinfo.io
 		Organization string `json:"organization"` // api.ip.sb
 		ISP          string `json:"isp"`
+		ASN          any    `json:"asn"` // 24940 or "AS24940"
 		Connection   struct {
+			ASN uint32 `json:"asn"`
 			Org string `json:"org"`
 			ISP string `json:"isp"`
 		} `json:"connection"` // ipwho.is
@@ -263,6 +291,9 @@ func parseExit(body []byte) (api.ExitIP, error) {
 		return api.ExitIP{}, errors.New("the answer has no address")
 	}
 	out := api.ExitIP{IP: ip.Unmap().String(), Provider: providerKey(strings.Join([]string{v.Org, v.Organization, v.ISP, v.Connection.Org, v.Connection.ISP}, " "))}
+	if out.ASN = v.Connection.ASN; out.ASN == 0 {
+		out.ASN = asNumber(v.ASN, v.Org) // ipinfo.io puts it before the name: "AS24940 Hetzner Online GmbH"
+	}
 	for _, c := range []string{v.CountryCode, v.Country} {
 		if len(c) == 2 && c[0] >= 'A' && c[0] <= 'Z' && c[1] >= 'A' && c[1] <= 'Z' {
 			out.Country = c

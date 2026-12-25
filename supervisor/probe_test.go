@@ -71,7 +71,7 @@ func TestTCPProbeMeasuresTheServerAndNamesWhatItCannot(t *testing.T) {
 
 func TestICMPIsRefusedWhileTheKillSwitchIsArmed(t *testing.T) {
 	a, _ := testApp(t)
-	if err := a.ks.Set(true, true); err != nil {
+	if err := a.ks.Set(true, true, nil); err != nil {
 		t.Fatal(err)
 	}
 	a.endpoints = map[string]config.Endpoint{"t1": {Host: "127.0.0.1", Port: 443}}

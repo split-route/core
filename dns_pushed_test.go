@@ -97,6 +97,25 @@ func twoTunnels(t *testing.T) config.Config {
 	return cfg
 }
 
+// Apple's questions about the services of the local network's own addresses are answered here, not by a tunnel (which is down); other
+// reverse lookups still go to it.
+func TestLocalServiceDiscoveryStaysHere(t *testing.T) {
+	cfg := baseConfig(t)
+	cfg.Tunnels = []config.Tunnel{pkiTunnel(t, "office")}
+	e, r, ctx := pushedEngine(t, cfg, nil)
+	if err := e.setMode(cfg.Mode()); err != nil {
+		t.Fatal(err)
+	}
+	for _, kind := range []string{"b", "db", "lb", "r", "dr"} {
+		if resp, err := query(t, r, ctx, kind+"._dns-sd._udp.0.1.168.192.in-addr.arpa."); err != nil || resp.Rcode != dns.RcodeNameError {
+			t.Errorf("%s: resp=%v err=%v", kind, resp, err)
+		}
+	}
+	if resp, err := query(t, r, ctx, "1.1.168.192.in-addr.arpa."); err == nil {
+		t.Errorf("a reverse lookup did not go to the tunnel: %v", resp)
+	}
+}
+
 // A tunnel with no pushed resolvers (here: not connected) must not answer NXDOMAIN: the name goes on to the settings' resolver
 // through the same tunnel, which fails here because the tunnel is down.
 func TestPushedDNSFallsBackWhenNothingIsPushed(t *testing.T) {

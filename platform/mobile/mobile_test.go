@@ -38,7 +38,8 @@ func (fakePlatform) ConnectionOwner(protocol int32, source string, sourcePort in
 	return "", nil
 }
 
-func (fakePlatform) SDKVersion() int32 { return 36 }
+func (fakePlatform) SDKVersion() int32          { return 36 }
+func (fakePlatform) WifiState() (string, error) { return "", nil }
 
 func TestDefaultStack(t *testing.T) {
 	for _, x := range []struct {
@@ -61,7 +62,7 @@ func TestDefaultStack(t *testing.T) {
 func TestConnectionOwnerIsThePackage(t *testing.T) {
 	p := newPlatform(fakePlatform{})
 	r := adapter.FindConnectionOwnerRequest{IpProtocol: 6, SourceAddress: "172.19.0.1", SourcePort: 40000, DestinationAddress: "203.0.113.9", DestinationPort: 443}
-	if o, err := p.FindConnectionOwner(&r); err != nil || len(o.AndroidPackageNames) != 1 || o.AndroidPackageNames[0] != "org.example.browser" {
+	if o, err := p.FindConnectionOwner(&r); err != nil || len(o.PackageNames) != 1 || o.PackageNames[0] != "org.example.browser" {
 		t.Errorf("owner = %+v, %v", o, err)
 	}
 	for _, port := range []int32{1, 2} { // refused, and unknown

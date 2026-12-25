@@ -36,7 +36,7 @@ type fakeEngine struct {
 	timeoutOnce map[string]bool          // tunnel ID → its first test gets no answer (it waits for its deadline); later ones answer from tests
 	testCount   map[string]int
 	hang        chan struct{}         // a test with no answer waits on this instead of its context (a deaf dial)
-	poolFail    func(string)          // what OnPoolFail was given
+	dialFail    func(string)          // what OnDialFail was given
 	carriedN    int64                 // what Carried reports
 	names       map[string]netip.Addr // what Lookup answers
 }
@@ -60,7 +60,7 @@ func (e *fakeEngine) FetchVia(_ context.Context, id, link string, _ int64) ([]by
 	return nil, errors.New("no answer")
 }
 
-func (e *fakeEngine) OnPoolFail(fn func(string)) { e.mu.Lock(); e.poolFail = fn; e.mu.Unlock() }
+func (e *fakeEngine) OnDialFail(fn func(string)) { e.mu.Lock(); e.dialFail = fn; e.mu.Unlock() }
 func (e *fakeEngine) Carried() (int64, bool) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -312,6 +312,29 @@ func TestHostVPNOffStopsAndForgetsCredentials(t *testing.T) {
 	h.mu.Unlock()
 	if n != 0 {
 		t.Errorf("%d tunnels still wanted (their credentials with them)", n)
+	}
+}
+
+// Off and on again before the engine was told is still a new connection: the old engine ends and the clock starts again.
+func TestHostOffAndOnAtOnceIsANewConnection(t *testing.T) {
+	h, f := testHost(t)
+	h.connect("t1", "Office", opts("a", "pa"))
+	h.applyNow()
+	first := f.latest()
+	h.setVPN(false)
+	h.setVPN(true)
+	h.connect("t1", "Office", opts("a", "pa"))
+	h.applyNow()
+	if !first.isClosed() || f.count() != 2 {
+		t.Errorf("closed %v, engines %d: the old connection went on", first.isClosed(), f.count())
+	}
+	if since := h.connectedSince(); time.Since(since) > time.Second {
+		t.Errorf("connected since %v", since)
+	}
+	h.connect("t2", "Home", opts("b", "pb"))
+	h.applyNow()
+	if f.count() != 2 {
+		t.Errorf("engines %d: a later change is a reload", f.count())
 	}
 }
 
@@ -621,6 +644,31 @@ func TestProxyListenFailureKeepsTheTunnels(t *testing.T) {
 	h.applyNow()
 	if f.latest().last().Inbound.Port != 7891 || len(f.latest().last().Tunnels) != 1 {
 		t.Fatalf("the new port did not bring the server back: %+v", f.latest().last())
+	}
+}
+
+// Beside the tun, a port that is taken costs the sharing and nothing else, and is tried again only when asked.
+func TestSharedProxyListenFailureKeepsTheVPN(t *testing.T) {
+	h, f := testHost(t)
+	f.startErr = func(c config.Config) error {
+		if c.Inbound.Port == 7890 {
+			return errors.New("start inbound/mixed[proxy-in]: listen tcp 0.0.0.0:7890: bind: address already in use")
+		}
+		return nil
+	}
+	h.connect("t1", "Office", opts("a", "pa"))
+	h.setProxy(&api.ProxySpec{Port: 7890, LAN: true, Tun: true})
+	h.applyNow()
+	if v := h.snapshot("t1"); v.state == api.Failed || f.latest().last().Inbound.Port != 0 {
+		t.Fatalf("the VPN did not go on without the proxy: %+v, %+v", v, f.latest().last().Inbound)
+	}
+	if _, _, _, err := h.engineStatus(); err != "" || !strings.Contains(h.proxyError(), "in use") {
+		t.Fatalf("error %q, proxy error %q", err, h.proxyError())
+	}
+	h.setProxy(&api.ProxySpec{Port: 7891, LAN: true, Tun: true})
+	h.applyNow()
+	if in := f.latest().last().Inbound; in.Port != 7891 || in.Mode != "tun" || h.proxyError() != "" {
+		t.Fatalf("another port: %+v, %q", in, h.proxyError())
 	}
 }
 

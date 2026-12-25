@@ -43,7 +43,7 @@ func byAddressConfig(t *testing.T, ips bool) config.Config {
 	if err != nil {
 		t.Fatal(err)
 	}
-	files, _, _, err := srs.RuleSetFiles("near", rules.Block, data)
+	files, _, err := srs.RuleSetFiles("near", rules.Block, data)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -66,8 +66,12 @@ func webPort(t *testing.T) string {
 
 // reaches says whether a request for host gets the web server's answer through the proxy on proxyPort.
 func reaches(proxyPort int, host, port string) bool {
+	return reachesAt("127.0.0.1", proxyPort, host, port)
+}
+
+func reachesAt(proxyHost string, proxyPort int, host, port string) bool {
 	client := &http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{DisableKeepAlives: true,
-		Proxy: http.ProxyURL(&url.URL{Scheme: "socks5h", Host: fmt.Sprintf("127.0.0.1:%d", proxyPort)})}}
+		Proxy: http.ProxyURL(&url.URL{Scheme: "socks5h", Host: fmt.Sprintf("%s:%d", proxyHost, proxyPort)})}}
 	resp, err := client.Get("http://" + host + ":" + port + "/")
 	if err != nil {
 		return false

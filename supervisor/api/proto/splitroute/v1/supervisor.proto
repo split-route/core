@@ -39,6 +39,23 @@ service Supervisor {
   // TestStream (API rev 34) is Test with each result sent as it is ready. Cancelling the call stops the rest of the run, and
   // what was cancelled is neither sent nor recorded.
   rpc TestStream(TestStreamRequest) returns (stream TestEvent);
+  // SpeedTest (API rev 44) measures the line through the default tunnel, or without one while the VPN is off. Every event has all
+  // that is known so far; the last one's phase is done. Cancelling the call ends the test. One runs at a time.
+  rpc SpeedTest(SpeedTestRequest) returns (stream SpeedTestEvent);
+  // DirectIp (API rev 44) is the address the internet sees outside the VPN: what a leak would show.
+  rpc DirectIp(DirectIpRequest) returns (ExitIpResponse);
+  // WarpAccount (API rev 48) makes a Cloudflare WARP account, or gives one new keys (for the other tunnel) or a license key. The service
+  // keeps nothing of it. A refused license is INVALID_ARGUMENT, an account Cloudflare no longer knows NOT_FOUND.
+  rpc WarpAccount(WarpAccountRequest) returns (WarpAccountResponse);
+  // WarpInfo (API rev 48) is what Cloudflare says of an account, WarpRemove (API rev 48) takes this device off it, which frees a place on a
+  // license key. An account Cloudflare no longer knows is NOT_FOUND for the first, and done for the second.
+  rpc WarpInfo(WarpInfoRequest) returns (WarpInfoResponse);
+  rpc WarpRemove(WarpRemoveRequest) returns (WarpRemoveResponse);
+  // WarpScan (API rev 48) tries the places WARP answers at, for the tunnel the keys are for, and streams each as it is known. Only while the
+  // VPN is off; turning it on ends the search.
+  rpc WarpScan(WarpScanRequest) returns (stream WarpScanEvent);
+  // CheckNetwork (API rev 48) is what works around the VPN.
+  rpc CheckNetwork(CheckNetworkRequest) returns (CheckNetworkResponse);
 }
 
 // Tools are stateless: the parsers live in the core, so the app asks. They need no engine.
@@ -73,6 +90,7 @@ message Snapshot {
   TunSpec tun = 14;
   bool kill_switch = 15;
   bool kill_switch_lan = 16;
+  bool kill_switch_always = 27; // with kill_switch: block while the VPN is switched off too (API rev 48; an older service lifts the block then)
   repeated TunnelSpec tunnels = 17;
   repeated ListSpec lists = 18;
   bool tls_fragment = 20; // API rev 30: split the TLS handshake of vless, vmess and trojan tunnels into several TCP packets
@@ -80,6 +98,7 @@ message Snapshot {
   LatencySpec latency = 23; // how the default tunnel's latency is measured (API rev 32); unset: the service's own
   AutoSpec auto = 22; // set: the service chooses the default tunnel among auto.members (API rev 31); selected is only where it starts
   ProxySpec proxy = 19; // set: a local proxy instead of the tun (API rev 29; an older service ignores it and runs the tun)
+  WarpSpec warp = 26; // set: Cloudflare WARP after or before the servers (API rev 48; an older service ignores it, so everything goes without WARP)
   repeated string exclude_apps = 25; // API rev 39: Android applications (package names) kept out of the VPN altogether; other systems ignore it
   bool ordered = 24; // API rev 38: lists apply in the order sent (first match wins), and the LAN goes where they send it (an older service applies block, direct, then tunnel lists, and keeps the LAN direct)
 }
@@ -98,10 +117,22 @@ message DnsSpec {
   string path = 6; // the DoH path; empty is /dns-query
   repeated DnsResolver fallback = 7; // more resolvers for the tunnels, asked after the one above when it fails or is slow, in this order
   repeated DnsResolver direct = 8; // the resolvers for names that resolve on the physical network, in order; empty is the system's own
+  // API rev 47: names answered with fixed addresses, .local names asked of the local network (multicast DNS), and the cache: none at
+  // all, how many answers it keeps (0: 1024), and whether an expired one is given at once and refreshed behind.
+  repeated DnsHost hosts = 9;
+  bool mdns = 10;
+  bool no_cache = 11;
+  int32 cache_size = 12;
+  bool stale = 13;
+}
+
+message DnsHost {
+  string name = 1; // lower case
+  repeated string addresses = 2; // in their canonical text
 }
 
 // One DNS resolver of a list. type is "" (UDP), tcp, tls, https or quic; in a direct list also "system" (the servers set on the
-// physical interface, then the system resolver), which has no server, port or path.
+// physical interface, then the system resolver) and "dhcp" (the servers the network's DHCP names; API rev 47), which have no server, port or path.
 message DnsResolver {
   string type = 1;
   string server = 2; // an IP address in its canonical text, or a lower-case name
@@ -112,13 +143,13 @@ message DnsResolver {
 // Auto select: the service tests the members, keeps the best few as the active set, and moves the default route to the best one.
 // The app owns the choice of members and options; the service owns the testing and the switching.
 message AutoSpec {
-  string strategy = 1; // fastest, stable, first_alive, gaming, or per connection: round_robin, sticky
+  string strategy = 1; // fastest, stable, first_alive, gaming, speed (API rev 42), or per connection: round_robin, sticky
   repeated string members = 2; // tunnel ids, in the person's order (first_alive uses it)
   int32 active_count = 3; // size of the active set after a full test; 0 is 5
   int32 tolerance_ms = 4; // a rival must be faster by more than this and by tolerance_pct of the current delay; 0 is 30
   int32 tolerance_pct = 5; // 0 is 20
   int32 min_stay_sec = 6; // a chosen server stays at least this long while it answers; 0 is 60
-  int32 interval_sec = 7; // between full tests; 0 is 300 (60 for gaming)
+  int32 interval_sec = 7; // between full tests; 0 is 300 (60 for gaming, 3600 for speed)
   int32 jitter_weight = 8; // gaming: score is delay plus this times jitter; 0 is 2
   int32 max_switches = 9; // per half hour, for switches to a faster server (a failure always switches); 0 is 6
   string url = 10; // the address a test requests; empty is the service's own
@@ -128,15 +159,83 @@ message AutoSpec {
 
 // A local SOCKS and HTTP proxy that carries traffic the way the tun would. The credentials travel here: never log a message.
 message ProxySpec {
-  int32 port = 1;
-  bool lan = 2; // listen on every address, for other devices on the network (needs user and pass)
+  int32 port = 1; // SOCKS and HTTP
+  bool lan = 2; // listen on every address, for other devices on the network (no login: private addresses only, API rev 43)
   string user = 3;
   string pass = 4;
+  bool tun = 5; // run beside the tun, not in its place (API rev 43)
+  int32 http_port = 6; // HTTP alone on another port as well; 0 is none (API rev 48)
+}
+
+message WarpSpec {
+  bool after = 1; // what goes through the default server enters WARP, which goes through it; else every server is reached through WARP
+  string protocol = 2; // wireguard, h2 or h3 (MASQUE over that HTTP version); it must be one the keys are for
+  bytes keys = 3; // from WarpAccount
+  int32 mtu = 4; // 0 is 1280
+  // Where WARP is reached and the server name its TLS shows (MASQUE); empty and 0 are Cloudflare's own.
+  string server = 5; // an IP address
+  uint32 port = 6;
+  string server_name = 7;
+}
+
+message WarpAccountRequest {
+  string id = 1; // empty: a new account, which its owner has agreed to Cloudflare's terms for
+  string token = 2;
+  string tunnel = 3; // what to make keys for, masque or wireguard; an account has keys for one at a time
+  string license = 4; // a WARP+ license key to move the account to
+}
+message WarpAccountResponse {
+  string id = 1;
+  string token = 2; // proves the account is the caller's: a secret
+  string type = 3; // free, limited or unlimited
+  bytes keys = 4; // secrets too
+}
+
+message WarpInfoRequest {
+  string id = 1;
+  string token = 2;
+}
+message WarpInfoResponse {
+  string type = 1; // free, limited or unlimited
+  int64 quota = 2; // WARP+ data, in bytes
+  int64 used = 3;
+  int32 devices = 4; // on the account, this one included; 0 when Cloudflare didn't say
+  int64 created_ms = 5;
+}
+message WarpRemoveRequest {
+  string id = 1;
+  string token = 2;
+}
+message WarpRemoveResponse {}
+message WarpScanRequest {
+  bytes keys = 1; // from WarpAccount
+  string server_name = 2; // as in WarpSpec
+}
+message WarpScanEvent {
+  int32 done = 1; // places tried so far, this one included
+  int32 total = 2;
+  // What WarpSpec takes.
+  string protocol = 3;
+  string server = 4;
+  uint32 port = 5;
+  int32 ms = 6; // how long a request through it took; 0: no answer
+}
+message CheckNetworkRequest {}
+message CheckNetworkResponse {
+  bool network = 1; // there is one
+  bool internet = 2; // something on the internet takes a connection
+  bool dns = 3; // a name can be looked up
 }
 
 message TunSpec {
   string stack = 1;
   int32 mtu = 2;
+  repeated string exclude = 3; // networks the tun leaves out, as canonical CIDRs; the kill switch lets them pass (API rev 42)
+  // API rev 47: how UDP flows are kept. The two behaviors are "" (endpoint independent), address_dependent or address_and_port_dependent.
+  int32 udp_timeout = 4; // seconds a quiet flow is kept; 0 is 300
+  string udp_mapping = 5;
+  string udp_filtering = 6;
+  int32 udp_nat_max = 7; // flows kept at once; 0 is 16384
 }
 
 message TunnelSpec {
@@ -151,6 +250,7 @@ message TunnelSpec {
   string via = 9;
   string key_password = 10;
   bool no_server_dns = 11; // an OpenVPN tunnel ignores the resolvers its server pushes and uses the dns setting (still inside the tunnel)
+  WarpSpec warp = 12; // the server is Cloudflare WARP itself: protocol and options are made from this (after means nothing). API rev 48
 }
 
 message ListSpec {
@@ -183,6 +283,11 @@ message RuleSpec {
   repeated string client = 16;
   int32 ip_version = 17;
   repeated bytes rule_sets = 18; // API rev 38: rule-sets (.srs or sing-box's JSON source), matched as one field: a connection any of them matches
+  // API rev 47: the network this device is on.
+  repeated string network_type = 19; // wifi, cellular, ethernet
+  repeated string wifi_ssid = 20;
+  repeated string wifi_bssid = 21;
+  repeated string gateway_mac_address = 22; // the router's hardware address
 }
 
 // ---- status ----
@@ -207,9 +312,17 @@ message StatusResponse {
   KillSwitchStatus kill_switch = 13;
   AutoStatus auto = 14; // set while the snapshot carries an auto spec
   map<string, TestRecord> tested = 16; // the last test of each tunnel (API rev 32)
+  string proxy_error = 19; // why the proxy beside the tun could not listen; the VPN runs without it (API rev 43)
   LatencyStatus latency = 15; // the last latency measurement of the default tunnel (API rev 32)
   map<string, ExitInfo> exits = 18; // where each server's own traffic leaves, by tunnel id, found through that server after a successful test
   ExitStatus exit = 17; // the address the internet sees through the default tunnel, looked up by the service (API rev 34); unset while unknown or when the route is a pool
+  WarpStatus warp = 20; // set while the VPN runs with WARP (API rev 48)
+}
+
+message WarpStatus {
+  // connecting, up, down (nothing gets through WARP, and error says why) or unknown (the server or the network fails, not WARP).
+  string state = 1;
+  string error = 2;
 }
 
 message ExitInfo {
@@ -252,6 +365,7 @@ message LatencyStatus {
   int32 loss_pct = 5; // the share of requests with no answer, 0 to 100
   int32 sent = 6; // requests made so far in the last run
   bool running = 7; // a run is under way: the numbers are the partial ones
+  bool down = 8; // no answer while the network itself works: the server is the one to blame (API rev 45)
 }
 
 message RunLatencyRequest {}
@@ -268,6 +382,7 @@ message AutoStatus {
   string switch_reason = 8; // ... because of this: first, faster or failed ...
   int64 switch_at_ms = 9; // ... at this time
   bool pooled = 10; // the active set shares the default route, one connection at a time; current is the best of them (API rev 33)
+  map<string, int32> speeds = 11; // speed strategy: the last measured download speed in kbit/s of each member that has one (API rev 42)
 }
 
 message TunnelStatus {
@@ -411,6 +526,26 @@ message ExitIpResponse {
   string ip = 1;
   string country = 2;
   string provider = 3; // a known network's key (cloudflare, hetzner, ...) or empty (API rev 34)
+  uint32 asn = 4; // the number of the network, when the service that answered said it (API rev 44)
+}
+message DirectIpRequest {}
+
+message SpeedTestRequest {}
+message SpeedTestEvent {
+  string phase = 1; // ping, download, upload or done
+  double progress = 2; // of the phase, 0 to 1
+  double ping_ms = 3;
+  double jitter_ms = 4;
+  double down = 5; // bytes per second: the last second's while its phase runs, then the measurement
+  double up = 6;
+  int64 used = 7; // bytes the test moved, both ways
+  string place = 8; // the airport code of the data center that answered
+  string tunnel = 9; // the tunnel it runs through; empty without one, or through a pool of them
+  bool direct = 10; // the VPN is off
+  optional double loss_percent = 11; // of small UDP packets; unset until it is known, and when no UDP comes through
+  string provider = 12; // whose data center that is: cloudflare or apple; an older service leaves it empty
+  double down_ping_ms = 13; // while the download fills the line; 0 until it is known, and from an older service
+  double up_ping_ms = 14; // while the upload does
 }
 
 message RestartRequest {}

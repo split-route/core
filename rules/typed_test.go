@@ -68,8 +68,8 @@ func TestEntriesFileTypedEntriesByKind(t *testing.T) {
 		len(es.Apps) != 1 || len(es.Processes) != 1 || len(es.Suffixes) != 1 {
 		t.Errorf("entries = %+v", es)
 	}
-	if es.Count() != 7 || !es.MatchesPrograms() {
-		t.Errorf("count %d, programs %v", es.Count(), es.MatchesPrograms())
+	if es.Count() != 7 {
+		t.Errorf("count %d", es.Count())
 	}
 	var back []string
 	for _, e := range es.All() {

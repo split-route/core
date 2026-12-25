@@ -136,13 +136,13 @@ func run(name string, args ...string) (string, error) {
 // sleep is time.Sleep; tests replace it.
 var sleep = time.Sleep
 
-// waitUnloaded polls until launchd has no service at target, for at most about 20 seconds.
+// waitUnloaded polls until launchd has no service at target, for at most about 20 seconds. It asks often: the VPN is down meanwhile.
 func waitUnloaded(r runner, target string) {
-	for i := 0; i < 40; i++ {
+	for i := 0; i < 200; i++ {
 		if _, err := r("/bin/launchctl", "print", target); err != nil {
 			return // "Could not find service": it is gone
 		}
-		sleep(500 * time.Millisecond)
+		sleep(100 * time.Millisecond)
 	}
 }
 
@@ -162,6 +162,11 @@ func install(goos string, s Spec, r runner, write func(string, []byte, os.FileMo
 	if err := cp(s.Binary, InstalledPath(goos, s.Name)); err != nil {
 		return fmt.Errorf("installing the binary: %w", err)
 	}
+	// macOS checks a new program at its first start, which takes it a second. Do that now, while the old service still runs: from here on
+	// the VPN is down until the new one answers. One that can't start leaves the old service running.
+	if out, err := r(InstalledPath(goos, s.Name), "version"); err != nil {
+		return fmt.Errorf("the new program doesn't start: %w: %s", err, strings.TrimSpace(out))
+	}
 	switch goos {
 	case "darwin":
 		p := PlistPath(s.Name)
@@ -175,11 +180,11 @@ func install(goos string, s Spec, r runner, write func(string, []byte, os.FileMo
 		}
 		var out string
 		var err error
-		for attempt := 0; attempt < 6; attempt++ {
+		for attempt := 0; attempt < 24; attempt++ {
 			if out, err = r("/bin/launchctl", "bootstrap", "system", p); err == nil {
 				return nil
 			}
-			sleep(time.Second) // still tearing down, or launchd busy: the same call a moment later works
+			sleep(250 * time.Millisecond) // still tearing down, or launchd busy: the same call a moment later works
 		}
 		return fmt.Errorf("launchctl bootstrap: %w: %s", err, strings.TrimSpace(out))
 	case "linux":

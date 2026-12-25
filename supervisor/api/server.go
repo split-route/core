@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"time"
 
@@ -10,6 +11,7 @@ import (
 	"google.golang.org/grpc/status"
 
 	pb "github.com/split-route/core/supervisor/api/pb/splitroute/v1"
+	"github.com/split-route/core/warp"
 )
 
 // MaxMessage bounds one message either way: a snapshot carries every list's entries (release lists run to a few MB of text
@@ -155,7 +157,128 @@ func (s *supervisorServer) ExitIp(context.Context, *pb.ExitIpRequest) (*pb.ExitI
 	if err != nil {
 		return nil, fail(codes.FailedPrecondition, err)
 	}
-	return &pb.ExitIpResponse{Ip: e.IP, Country: e.Country, Provider: e.Provider}, nil
+	return &pb.ExitIpResponse{Ip: e.IP, Country: e.Country, Provider: e.Provider, Asn: e.ASN}, nil
+}
+
+func (s *supervisorServer) DirectIp(ctx context.Context, _ *pb.DirectIpRequest) (*pb.ExitIpResponse, error) {
+	lt, ok := s.b.(LineTester)
+	if !ok {
+		return nil, status.Error(codes.Unimplemented, "this service does not look up the direct address")
+	}
+	e, err := lt.DirectIP(ctx)
+	if err != nil {
+		return nil, fail(codes.Unavailable, err)
+	}
+	return &pb.ExitIpResponse{Ip: e.IP, Country: e.Country, Provider: e.Provider, Asn: e.ASN}, nil
+}
+
+func (s *supervisorServer) WarpAccount(ctx context.Context, r *pb.WarpAccountRequest) (*pb.WarpAccountResponse, error) {
+	we, ok := s.b.(WarpEnroller)
+	if !ok {
+		return nil, status.Error(codes.Unimplemented, "this service has no WARP")
+	}
+	a, err := we.WarpAccount(ctx, warp.Account{ID: r.GetId(), Token: r.GetToken()}, r.GetTunnel(), r.GetLicense())
+	if err != nil {
+		return nil, warpFail(err)
+	}
+	return &pb.WarpAccountResponse{Id: a.ID, Token: a.Token, Type: a.Type, Keys: a.Keys}, nil
+}
+
+func warpFail(err error) error {
+	switch {
+	case errors.Is(err, warp.ErrLicense):
+		return fail(codes.InvalidArgument, err)
+	case errors.Is(err, warp.ErrAccount):
+		return fail(codes.NotFound, err)
+	}
+	return fail(codes.Unavailable, err)
+}
+
+func (s *supervisorServer) WarpInfo(ctx context.Context, r *pb.WarpInfoRequest) (*pb.WarpInfoResponse, error) {
+	we, ok := s.b.(WarpEnroller)
+	if !ok {
+		return nil, status.Error(codes.Unimplemented, "this service has no WARP")
+	}
+	i, err := we.WarpInfo(ctx, warp.Account{ID: r.GetId(), Token: r.GetToken()})
+	if err != nil {
+		return nil, warpFail(err)
+	}
+	return &pb.WarpInfoResponse{Type: i.Type, Quota: i.Quota, Used: i.Used, Devices: int32(min(i.Devices, 1000)), CreatedMs: max(i.Created.UnixMilli(), 0)}, nil
+}
+
+func (s *supervisorServer) WarpRemove(ctx context.Context, r *pb.WarpRemoveRequest) (*pb.WarpRemoveResponse, error) {
+	we, ok := s.b.(WarpEnroller)
+	if !ok {
+		return nil, status.Error(codes.Unimplemented, "this service has no WARP")
+	}
+	if err := we.WarpRemove(ctx, warp.Account{ID: r.GetId(), Token: r.GetToken()}); err != nil {
+		return nil, warpFail(err)
+	}
+	return &pb.WarpRemoveResponse{}, nil
+}
+
+func (s *supervisorServer) WarpScan(r *pb.WarpScanRequest, st grpc.ServerStreamingServer[pb.WarpScanEvent]) error {
+	f, ok := s.b.(Finder)
+	if !ok {
+		return status.Error(codes.Unimplemented, "this service does not search for a WARP address")
+	}
+	ctx, cancel := context.WithCancel(st.Context())
+	defer cancel()
+	var sendErr error
+	err := f.WarpScan(ctx, r.GetKeys(), r.GetServerName(), func(p WarpPlace) { // one at a time
+		if sendErr != nil {
+			return
+		}
+		if sendErr = st.Send(&pb.WarpScanEvent{Done: int32(p.Done), Total: int32(p.Total), Protocol: p.Protocol, Server: p.Server, Port: uint32(p.Port), Ms: int32(p.MS)}); sendErr != nil {
+			cancel()
+		}
+	})
+	if sendErr != nil {
+		return sendErr
+	}
+	if err != nil {
+		return fail(codes.FailedPrecondition, err)
+	}
+	return nil
+}
+
+func (s *supervisorServer) CheckNetwork(ctx context.Context, _ *pb.CheckNetworkRequest) (*pb.CheckNetworkResponse, error) {
+	f, ok := s.b.(Finder)
+	if !ok {
+		return nil, status.Error(codes.Unimplemented, "this service does not check the network")
+	}
+	n := f.CheckNetwork(ctx)
+	return &pb.CheckNetworkResponse{Network: n.Network, Internet: n.Internet, Dns: n.DNS}, nil
+}
+
+func (s *supervisorServer) SpeedTest(_ *pb.SpeedTestRequest, st grpc.ServerStreamingServer[pb.SpeedTestEvent]) error {
+	lt, ok := s.b.(LineTester)
+	if !ok {
+		return status.Error(codes.Unimplemented, "this service does not test the speed")
+	}
+	ctx, cancel := context.WithCancel(st.Context())
+	defer cancel()
+	var sendErr error
+	err := lt.SpeedTest(ctx, func(r SpeedResult) {
+		if sendErr != nil {
+			return
+		}
+		e := &pb.SpeedTestEvent{Phase: r.Phase, Progress: r.Progress, PingMs: r.PingMS, JitterMs: r.JitterMS, DownPingMs: r.DownPingMS, UpPingMs: r.UpPingMS, Down: r.Down, Up: r.Up,
+			Used: r.Used, Place: r.Place, Provider: r.Provider, Tunnel: r.Tunnel, Direct: r.Direct}
+		if r.Loss >= 0 {
+			e.LossPercent = &r.Loss
+		}
+		if sendErr = st.Send(e); sendErr != nil {
+			cancel() // the client is gone: stop using its data
+		}
+	})
+	if sendErr != nil {
+		return sendErr
+	}
+	if err != nil {
+		return fail(codes.Unavailable, err)
+	}
+	return nil
 }
 
 func (s *supervisorServer) Restart(context.Context, *pb.RestartRequest) (*pb.RestartResponse, error) {

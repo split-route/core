@@ -1,0 +1,37 @@
+Split Route core
+Copyright (C) 2026 Split Route
+https://github.com/split-route
+
+This program is free software: you can redistribute it and/or modify it under the terms of the GNU General Public License as
+published by the Free Software Foundation, either version 3 of the License, or (at your option) any later version, together with
+the additional terms below.
+
+This program is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the GNU General Public License for more details: it is in the file
+LICENSE, and at <https://www.gnu.org/licenses/>.
+
+ADDITIONAL TERMS
+
+These terms supplement the GNU General Public License, version 3, under its section 7. They apply to the material that Split Route
+holds the copyright of, and not to third-party components.
+
+1. Attribution (section 7(b)). Copies and modified versions, in source or in object form, must keep the copyright notices and this
+file. A work based on this program that has a user interface must also show the following, with the link, in its Appropriate Legal
+Notices (for example its About screen); one without a user interface must have it in the documentation that comes with it:
+
+    Based on Split Route (https://github.com/split-route)
+
+2. Origin (section 7(c)). The origin of this program must not be misrepresented. Modified versions must be marked in reasonable
+ways as different from the original version.
+
+3. Names (sections 7(d) and 7(e)). This license does not grant the right to use the name "Split Route" or its logo as the name or
+the branding of another product, nor to use the names of its authors or licensors for publicity purposes, without prior written
+permission. The attribution of term 1 is permitted.
+
+THIRD-PARTY COMPONENTS
+
+This program includes sing-box, Copyright (C) 2022 by nekohasekai <contact-sagernet@sekai.icu>, licensed under the GNU General
+Public License, version 3 or later, with this addition: "In addition, no derivative work may use the name or imply association with
+this application without prior consent." Split Route is not associated with sing-box.
+
+The other libraries are listed in go.mod, each under its own license.

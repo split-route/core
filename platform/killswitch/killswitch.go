@@ -2,13 +2,14 @@ package killswitch
 
 import (
 	"errors"
+	"net/netip"
 	"runtime"
 )
 
 // Switch is what the supervisor needs (supervisor.KillSwitch): the platform packages never import the supervisor.
 type Switch interface {
-	Set(on, lan bool) error
-	Restore()
+	Set(on, lan bool, exclude []netip.Prefix) error
+	Restore() (updating bool)
 	Status() (armed bool, err string)
 }
 
@@ -26,11 +27,11 @@ type unsupported struct{}
 
 var errUnsupported = errors.New("kill switch: not supported on this system yet")
 
-func (unsupported) Set(on, _ bool) error {
+func (unsupported) Set(on, _ bool, _ []netip.Prefix) error {
 	if on {
 		return errUnsupported
 	}
 	return nil
 }
-func (unsupported) Restore()               {}
+func (unsupported) Restore() bool          { return false }
 func (unsupported) Status() (bool, string) { return false, "" }

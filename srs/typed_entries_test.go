@@ -48,7 +48,7 @@ func TestTypedEntriesMatchInSingBox(t *testing.T) {
 		return adapter.InboundContext{Network: "tcp", Destination: M.ParseSocksaddrHostPort(host, port), Domain: host}
 	}
 	owner := func(path string) adapter.InboundContext {
-		return adapter.InboundContext{Network: "tcp", Destination: M.ParseSocksaddrHostPort("198.51.100.9", 80), ProcessInfo: &adapter.ConnectionOwner{ProcessPath: path}}
+		return adapter.InboundContext{Network: "tcp", Destination: M.ParseSocksaddrHostPort("198.51.100.9", 80), ProcessInfo: &adapter.ConnectionOwner{ProcessPaths: []string{path}}}
 	}
 	for name, tc := range map[string]struct {
 		m    adapter.InboundContext

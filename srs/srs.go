@@ -8,12 +8,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/netip"
 	"slices"
 
 	singsrs "github.com/sagernet/sing-box/common/srs"
 	C "github.com/sagernet/sing-box/constant"
 	"github.com/sagernet/sing-box/option"
 	"github.com/sagernet/sing-box/route/rule"
+	"github.com/sagernet/sing/common/json/badoption"
 	"github.com/split-route/core/config"
 	"github.com/split-route/core/rules"
 	"github.com/split-route/core/ruleset"
@@ -64,7 +66,11 @@ func headless(s config.RuleSpec) ([]option.HeadlessRule, error) {
 		add(option.DefaultHeadlessRule{DomainRegex: n.DomainRegex})
 	}
 	if len(n.IPCIDR) > 0 {
-		add(option.DefaultHeadlessRule{IPCIDR: n.IPCIDR})
+		cidrs, err := prefixes(n.IPCIDR)
+		if err != nil {
+			return nil, err
+		}
+		add(option.DefaultHeadlessRule{IPCIDR: cidrs})
 	}
 	if len(n.Port) > 0 {
 		add(option.DefaultHeadlessRule{Port: n.Port})
@@ -102,6 +108,24 @@ func headless(s config.RuleSpec) ([]option.HeadlessRule, error) {
 		lm = C.LogicalTypeAnd
 	}
 	return []option.HeadlessRule{{Type: C.RuleTypeLogical, LogicalOptions: option.LogicalHeadlessRule{Mode: lm, Rules: subs, Invert: s.Invert}}}, nil
+}
+
+// prefixes are networks (or single addresses) as sing-box's rules hold them.
+func prefixes(cidrs []string) ([]*badoption.Prefixable, error) {
+	out := make([]*badoption.Prefixable, 0, len(cidrs))
+	for _, c := range cidrs {
+		p, err := netip.ParsePrefix(c)
+		if err != nil {
+			a, aerr := netip.ParseAddr(c)
+			if aerr != nil {
+				return nil, fmt.Errorf("ip_cidr %q: %w", c, err)
+			}
+			p = netip.PrefixFrom(a, a.BitLen())
+		}
+		x := badoption.Prefixable(p)
+		out = append(out, &x)
+	}
+	return out, nil
 }
 
 // CompileRules builds a rule from fields into sing-box's binary rule-set.
@@ -182,23 +206,22 @@ func plainRules(data []byte) ([]option.HeadlessRule, error) {
 }
 
 // RuleSetFiles are the files the engine reads for a list that is a binary rule-set: <id>.srs and, unless the list
-// blocks, the names-only twin the DNS rules use. programs says whether any rule looks at the program a connection comes from, and ips
-// whether any holds addresses.
-func RuleSetFiles(id string, action rules.Action, srsData []byte) (files map[string][]byte, programs, ips bool, err error) {
+// blocks, the names-only twin the DNS rules use. ips says whether any rule holds addresses.
+func RuleSetFiles(id string, action rules.Action, srsData []byte) (files map[string][]byte, ips bool, err error) {
 	compat, err := singsrs.Read(bytes.NewReader(srsData), true)
 	if err != nil {
-		return nil, false, false, fmt.Errorf("rule-set: %w", err)
+		return nil, false, fmt.Errorf("rule-set: %w", err)
 	}
 	plain, err := compat.Upgrade()
 	if err != nil {
-		return nil, false, false, fmt.Errorf("rule-set: %w", err)
+		return nil, false, fmt.Errorf("rule-set: %w", err)
 	}
 	files = map[string][]byte{id + ".srs": srsData}
 	if action != rules.Block {
 		twin, _ := json.Marshal(map[string]any{"version": 3, "rules": namesOnly(plain.Rules)})
 		files[id+".dns.json"] = twin
 	}
-	return files, needsPrograms(plain.Rules), hasAddresses(plain.Rules), nil
+	return files, hasAddresses(plain.Rules), nil
 }
 
 // namesOnly keeps what names a domain, from the rules that match on their own: the DNS rules use it to pick a resolver
@@ -238,22 +261,6 @@ func namesOnly(rs []option.HeadlessRule) []map[string]any {
 	return out
 }
 
-func needsPrograms(rs []option.HeadlessRule) bool {
-	for _, r := range rs {
-		if r.Type == C.RuleTypeLogical {
-			if needsPrograms(r.LogicalOptions.Rules) {
-				return true
-			}
-			continue
-		}
-		d := r.DefaultOptions
-		if len(d.ProcessName)+len(d.ProcessPath)+len(d.ProcessPathRegex) > 0 {
-			return true
-		}
-	}
-	return false
-}
-
 func hasAddresses(rs []option.HeadlessRule) bool {
 	return slices.ContainsFunc(rs, func(r option.HeadlessRule) bool {
 		if r.Type == C.RuleTypeLogical {
@@ -265,7 +272,7 @@ func hasAddresses(rs []option.HeadlessRule) bool {
 
 // EnsureRuleSetFile makes sure a binary list has a file the engine can load before it has any content: an empty rule-set.
 func EnsureRuleSetFile(dir, id string, action rules.Action) error {
-	files, _, _, err := RuleSetFiles(id, action, emptyRuleSet())
+	files, _, err := RuleSetFiles(id, action, emptyRuleSet())
 	if err != nil {
 		return err
 	}

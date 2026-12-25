@@ -27,7 +27,7 @@ import (
 
 // RequiredTags are the sing-box build tags an app must pass to `go build` (or
 // gomobile) for the protocols the engine supports.
-const RequiredTags = "with_gvisor,with_quic,with_utls,with_wireguard,with_openvpn,with_openconnect"
+const RequiredTags = "with_gvisor,with_quic,with_utls,with_wireguard,with_openvpn,with_openconnect,with_sstp,with_ikev2,with_naive_outbound,with_dhcp"
 
 // TLSFingerprints are the browser handshakes Config.TLSFingerprint accepts (sing-box's uTLS names).
 var TLSFingerprints = []string{"chrome", "firefox", "safari", "edge", "ios", "android", "random"}
@@ -47,6 +47,8 @@ type Config struct {
 	// round robin and sticky kinds). Default stays a real tunnel: it is the one status and tests refer to. Not part
 	// of Build's output: it is applied while the engine runs.
 	Pool *Pool `json:"pool,omitempty"`
+	// Warp, when set, puts Cloudflare WARP after or before the servers (warp.go). Changing it restarts the engine.
+	Warp *Warp `json:"warp,omitempty"`
 	// Final is where traffic that no list matches goes. The zero value is the
 	// default tunnel.
 	Final Final `json:"final,omitempty"`
@@ -69,6 +71,11 @@ type Config struct {
 	// ExcludeApps are Android applications (package names) the tun leaves out: the system never sends their traffic into it.
 	// Android's tun only; ignored elsewhere and in proxy mode.
 	ExcludeApps []string `json:"exclude_apps,omitempty"`
+	// TunExclude are networks the tun leaves out (canonical CIDRs, see ValidTunExclude): the system never sends their traffic into it, so
+	// no list sees it either. Tun mode only.
+	TunExclude []string `json:"tun_exclude,omitempty"`
+	// UDPNAT is how the tun keeps UDP flows (tun mode; the proxy has none). Changing it restarts the engine.
+	UDPNAT UDPNAT `json:"udp_nat,omitzero"`
 	// Stats makes the engine count the bytes it carries, direct and through a server, and the fastest second (Engine.Stats).
 	// It attaches a tracker as the engine starts, so turning it on while the engine runs restarts it; off, nothing is attached.
 	// Nothing about where the traffic went is kept.
@@ -130,10 +137,6 @@ type List struct {
 	Tunnel string `json:"tunnel,omitempty"`
 	// Binary is whether the list is a sing-box binary rule-set (an imported .srs, or one built from rules) and not entries.
 	Binary bool `json:"binary,omitempty"`
-	// Programs is whether the list names applications or processes. The engine then looks up which program owns each
-	// connection, which costs a little per connection, so it is only on when a list needs it. Changing it restarts the
-	// engine (the one thing about a list's entries that the built config depends on).
-	Programs bool `json:"programs,omitempty"`
 	// IPs is whether the list holds addresses. Where connections arrive by name (a proxy, or a tun with FakeIP) such a list makes the
 	// engine look up the names no list matched and check the lists' addresses against the answer. Changing it restarts the engine.
 	IPs bool `json:"ips,omitempty"`
@@ -147,7 +150,7 @@ type List struct {
 type DNS struct {
 	// Remote is the resolver reached through a tunnel. Default 1.1.1.1.
 	Remote string `json:"remote,omitempty"`
-	// Type is how Remote is asked: "" or "udp" (the default), "tcp", "tls", "https" (path /dns-query) or "quic". The
+	// Type is how Remote is asked: "" or "udp" (the default), "tcp", "tls", "https" (path /dns-query), "h3" (the same over HTTP/3) or "quic". The
 	// encrypted types check the resolver's certificate for its IP address, so it must have one (1.1.1.1, 8.8.8.8 and
 	// 9.9.9.9 do). Remote and Type are swapped in the running engine: changing them restarts nothing.
 	Type string `json:"type,omitempty"`
@@ -170,11 +173,27 @@ type DNS struct {
 	// direct), asked in this order: each answers from the physical interface, outside every tunnel. Empty is the system's own
 	// (ResolverSystem). Swapped in the running engine.
 	Direct []Resolver `json:"direct,omitempty"`
+	// Hosts are names answered here with fixed addresses, before anything else; MDNS asks the local network (multicast DNS) for .local
+	// names. Changing them, or the cache's settings below, restarts the engine.
+	Hosts []Host `json:"hosts,omitempty"`
+	MDNS  bool   `json:"mdns,omitempty"`
+	// NoCache keeps no answer. CacheSize is how many are kept (0: MinDNSCache). Stale answers from an expired entry at once and
+	// refreshes it behind.
+	NoCache   bool `json:"no_cache,omitempty"`
+	CacheSize int  `json:"cache_size,omitempty"`
+	Stale     bool `json:"stale,omitempty"`
 }
 
 // ResolverSystem is the Type of the resolver that is the system's: the servers set on the physical interface, then the system
 // resolver. Only Direct can hold it.
 const ResolverSystem = "system"
+
+// ResolverDHCP is the Type of the resolver that is whatever the network's DHCP server names, asked for by the engine itself. Only Direct
+// can hold it. It needs the DHCP client's port, which Android gives to no application.
+const ResolverDHCP = "dhcp"
+
+// noServer is whether a resolver of this type is the network's own, with no server, port or path.
+func noServer(typ string) bool { return typ == ResolverSystem || typ == ResolverDHCP }
 
 // MaxResolvers is the most resolvers in one list (Fallback with Remote, or Direct).
 const MaxResolvers = 8
@@ -212,7 +231,7 @@ func (r Resolver) normalized(def string) Resolver {
 	if r.Type == "" {
 		r.Type = "udp"
 	}
-	if r.Server == "" && r.Type != ResolverSystem {
+	if r.Server == "" && !noServer(r.Type) {
 		r.Server = def
 	}
 	return r
@@ -228,23 +247,23 @@ func normalizedAll(rs []Resolver) []Resolver {
 
 // Validate checks one resolver of a list: system is allowed only where allowSystem says so.
 func (r Resolver) Validate(allowSystem bool) error {
-	if r.Type == ResolverSystem {
+	if noServer(r.Type) {
 		if !allowSystem {
-			return errors.New("dns: the system resolver can only be a direct resolver")
+			return fmt.Errorf("dns: the %s resolver can only be a direct resolver", r.Type)
 		}
 		if r.Server != "" || r.Port != 0 || r.Path != "" {
-			return errors.New("dns: the system resolver has no server, port or path")
+			return fmt.Errorf("dns: the %s resolver has no server, port or path", r.Type)
 		}
 		return nil
 	}
 	if !slices.Contains(DNSTypes, r.Type) {
-		return fmt.Errorf("dns type %q is not one of udp, tcp, tls, https, quic", r.Type)
+		return fmt.Errorf("dns type %q is not one of udp, tcp, tls, https, quic, h3", r.Type)
 	}
 	if r.Server != "" && !ValidResolverHost(r.Server) {
 		return fmt.Errorf("dns server %q must be an IP address without a zone, or a name", r.Server)
 	}
-	if !ValidResolverPath(r.Path) || (r.Path != "" && r.Type != "https") {
-		return fmt.Errorf("dns path %q must be empty, or an absolute path with no query, for an https resolver", r.Path)
+	if !ValidResolverPath(r.Path) || (r.Path != "" && !HasDNSPath(r.Type)) {
+		return fmt.Errorf("dns path %q must be empty, or an absolute path with no query, for an https or h3 resolver", r.Path)
 	}
 	return nil
 }
@@ -298,8 +317,41 @@ func ValidFakeIPRange(s string) error {
 	return nil
 }
 
+// MaxTunExclude is the most networks the tun may leave out: each one splits the tun's routes further.
+const MaxTunExclude = 64
+
+// ValidTunExclude checks Config.TunExclude: canonical CIDRs, none wide enough to take the VPN apart (from /8, or /16 for IPv6), and none
+// that holds the tun's own addresses or the fake ones (the engine answers on them, so they must reach it).
+func ValidTunExclude(cidrs []string, fakeRange string) error {
+	if len(cidrs) > MaxTunExclude {
+		return fmt.Errorf("tun exclude: at most %d networks", MaxTunExclude)
+	}
+	if fakeRange == "" {
+		fakeRange = DefaultFakeIPRange
+	}
+	own := []string{TunAddress, tunAddress6, fakeRange}
+	for _, s := range cidrs {
+		p, err := netip.ParsePrefix(s)
+		if err != nil || p.String() != s || p.Masked() != p || p.Addr().Is4In6() {
+			return fmt.Errorf("tun exclude: %q must be a network in its canonical form, like 203.0.113.0/24", s)
+		}
+		if p.Addr().Is4() && p.Bits() < 8 || p.Addr().Is6() && p.Bits() < 16 {
+			return fmt.Errorf("tun exclude: %q is too wide (from /8, or /16 for IPv6)", s)
+		}
+		for _, o := range own {
+			if q, err := netip.ParsePrefix(o); err == nil && p.Overlaps(q.Masked()) {
+				return fmt.Errorf("tun exclude: %q holds addresses the VPN itself uses (%s)", s, q.Masked())
+			}
+		}
+	}
+	return nil
+}
+
 // DNSTypes are the values of DNS.Type.
-var DNSTypes = []string{"", "udp", "tcp", "tls", "https", "quic"}
+var DNSTypes = []string{"", "udp", "tcp", "tls", "https", "quic", "h3"}
+
+// HasDNSPath reports whether a resolver of this type is asked at a path: DNS over HTTPS and over HTTP/3.
+func HasDNSPath(typ string) bool { return typ == "https" || typ == "h3" }
 
 // TunStacks are the values of Inbound.Stack: "" is the default, the system stack (gVisor on Android 17 and later, see platform/mobile).
 var TunStacks = []string{"", "system", "gvisor", "mixed"}
@@ -351,13 +403,18 @@ const MaxTunMTU = 9000
 type Inbound struct {
 	// Mode is "tun" (default: a virtual interface takes the system's traffic;
 	// needs privileges or, on mobile, the platform's VPN service) or "proxy" (a
-	// local SOCKS/HTTP proxy, for testing and for apps that want one).
+	// local SOCKS/HTTP proxy, for testing and for apps that want one) or "none"
+	// (takes nothing: only what the engine's own methods open goes through it, beside another engine's tun).
 	Mode string `json:"mode,omitempty"`
-	// Proxy mode: loopback address and port to listen on, optional credentials.
+	// Proxy mode: the address and port to listen on, optional credentials. In tun mode a port runs the same proxy beside the tun, for
+	// other devices (none by default). Off the loopback, whoever has no login must be on a private network, and other devices never
+	// reach this one's loopback (Build).
 	Listen string `json:"listen,omitempty"`
-	Port   int    `json:"port,omitempty"`
-	User   string `json:"user,omitempty"`
-	Pass   string `json:"pass,omitempty"`
+	Port   int    `json:"port,omitempty"` // SOCKS and HTTP
+	// HTTPPort, when not 0, serves HTTP alone on another port as well, with the same address and credentials.
+	HTTPPort int    `json:"http_port,omitempty"`
+	User     string `json:"user,omitempty"`
+	Pass     string `json:"pass,omitempty"`
 	// Tun mode: the stack that carries packets ("" or "system" is the default; "gvisor" and "mixed" use sing-box's own, which
 	// costs more CPU) and the MTU (0: the engine's default, else 1280 to 9000). Changing either restarts the engine.
 	Stack string `json:"stack,omitempty"`
@@ -402,6 +459,9 @@ func (c Config) Validate() error {
 			return fmt.Errorf("tunnel %q listed twice", t.ID)
 		}
 		tunnels[t.ID] = true
+	}
+	if err := c.Warp.validate(); err != nil {
+		return err
 	}
 	if p := c.Pool; p != nil {
 		switch p.Strategy {
@@ -466,10 +526,10 @@ func (c Config) Validate() error {
 		return fmt.Errorf("dns remote %q must be an IP address without a zone, or a name", c.DNS.Remote)
 	}
 	if !slices.Contains(DNSTypes, c.DNS.Type) {
-		return fmt.Errorf("dns type %q is not one of udp, tcp, tls, https, quic", c.DNS.Type)
+		return fmt.Errorf("dns type %q is not one of udp, tcp, tls, https, quic, h3", c.DNS.Type)
 	}
-	if !ValidResolverPath(c.DNS.Path) || (c.DNS.Path != "" && c.DNS.Type != "https") {
-		return fmt.Errorf("dns path %q must be empty, or an absolute path with no query, for an https resolver", c.DNS.Path)
+	if !ValidResolverPath(c.DNS.Path) || (c.DNS.Path != "" && !HasDNSPath(c.DNS.Type)) {
+		return fmt.Errorf("dns path %q must be empty, or an absolute path with no query, for an https or h3 resolver", c.DNS.Path)
 	}
 	if err := ValidFakeIPRange(c.DNS.FakeIPRange); err != nil {
 		return err
@@ -480,11 +540,23 @@ func (c Config) Validate() error {
 	if err := ValidateResolvers(c.DNS.Direct, true); err != nil {
 		return err
 	}
+	if err := ValidateHosts(c.DNS.Hosts); err != nil {
+		return err
+	}
+	if err := ValidateDNSCache(c.DNS.NoCache, c.DNS.Stale, c.DNS.CacheSize); err != nil {
+		return err
+	}
+	if err := c.UDPNAT.Validate(); err != nil {
+		return err
+	}
 	if !ValidTLSFingerprint(c.TLSFingerprint) {
 		return fmt.Errorf("tls fingerprint %q is not one of %s", c.TLSFingerprint, strings.Join(TLSFingerprints, ", "))
 	}
 	if !logLevels[c.Log.Level] {
 		return fmt.Errorf("log level %q is not one of trace, debug, info, warn, error", c.Log.Level)
+	}
+	if err := ValidTunExclude(c.TunExclude, c.DNS.FakeIPRange); err != nil {
+		return err
 	}
 	return c.Inbound.validate()
 }
@@ -498,28 +570,38 @@ func (i Inbound) validate() error {
 		if i.MTU != 0 && (i.MTU < 1280 || i.MTU > MaxTunMTU) {
 			return fmt.Errorf("tun mtu %d must be 0 (the default) or from 1280 to %d", i.MTU, MaxTunMTU)
 		}
-		return nil
+		if i.Listen == "" && i.Port == 0 && i.HTTPPort == 0 && i.User == "" && i.Pass == "" {
+			return nil
+		}
+		return i.validateProxy()
 	case "proxy":
 		if i.Stack != "" || i.MTU != 0 {
 			return errors.New("the tun stack and MTU belong to tun mode")
 		}
-		ip := net.ParseIP(i.Listen)
-		if ip == nil {
-			return fmt.Errorf("proxy listen %q is not an IP address", i.Listen)
-		}
-		// Off the loopback only with credentials: a proxy open to the network is open to everyone on it.
-		if !ip.IsLoopback() && (i.User == "" || i.Pass == "") {
-			return fmt.Errorf("proxy listen %q is not a loopback address: it needs a user and a password", i.Listen)
-		}
-		if i.Port < 1 || i.Port > 65535 {
-			return fmt.Errorf("proxy port %d is out of range", i.Port)
-		}
-		if (i.User == "") != (i.Pass == "") {
-			return fmt.Errorf("proxy user and pass go together")
+		return i.validateProxy()
+	case "none":
+		if i != (Inbound{Mode: "none"}) {
+			return errors.New("an engine that takes no traffic has no inbound settings")
 		}
 		return nil
 	}
-	return fmt.Errorf("inbound mode %q is not tun or proxy", i.Mode)
+	return fmt.Errorf("inbound mode %q is not tun, proxy or none", i.Mode)
+}
+
+func (i Inbound) validateProxy() error {
+	if net.ParseIP(i.Listen) == nil {
+		return fmt.Errorf("proxy listen %q is not an IP address", i.Listen)
+	}
+	if i.Port < 1 || i.Port > 65535 {
+		return fmt.Errorf("proxy port %d is out of range", i.Port)
+	}
+	if i.HTTPPort < 0 || i.HTTPPort > 65535 || i.HTTPPort == i.Port {
+		return fmt.Errorf("proxy http port %d is out of range or the other one's", i.HTTPPort)
+	}
+	if (i.User == "") != (i.Pass == "") {
+		return errors.New("proxy user and pass go together")
+	}
+	return nil
 }
 
 // protocol is what the engine knows about a tunnel protocol: the sing-box type
@@ -541,7 +623,7 @@ type protocol struct {
 	denyStored map[string]bool
 }
 
-// HasSession reports whether the protocol is a login session (OpenVPN, OpenConnect) and not a stateless proxy: such a
+// HasSession reports whether the protocol is a login session (OpenVPN, OpenConnect, SSTP, IKEv2) and not a stateless proxy: such a
 // tunnel is loaded only when it is selected or a list names it, Auto Select never picks it, and a wrong password is never
 // retried by itself.
 func HasSession(name string) bool { return protocols[name].session }
@@ -551,7 +633,11 @@ var protocols = map[string]protocol{
 	// OpenConnect (AnyConnect, GlobalProtect, Fortinet, F5, Pulse, NetScaler): a login session over HTTPS. The sign-in
 	// (username, password, one-time code) comes from the app when the tunnel starts, never from the options; the host
 	// checks that run a program (csd, hip, tncc, fortinet_host_check) and the browser sign-in (oidc) are refused.
-	"openconnect": {typ: "openconnect", endpoint: true, session: true, deny: openConnectDenied, denyStored: openConnectNotStored},
+	"openconnect": {typ: "openconnect", endpoint: true, session: true, deny: openConnectDenied, denyStored: signInNotStored},
+	// SSTP (PPP inside HTTPS) and IKEv2: login sessions whose user name and password come from the app like OpenConnect's. IKEv2 may
+	// sign in with a pre-shared key or a client certificate instead; those are the server's settings and stay in the options.
+	"sstp":  {typ: "sstp-client", endpoint: true, session: true, deny: onDemandDenied, denyStored: signInNotStored},
+	"ikev2": {typ: "ikev2-client", endpoint: true, session: true, deny: onDemandDenied, denyStored: signInNotStored},
 	// Proxy protocols: sing-box outbounds with no session of their own, so the
 	// engine reports them as ready (usable once it runs), not connected. Their
 	// options come from importers/links.
@@ -570,6 +656,11 @@ var protocols = map[string]protocol{
 	// WireGuard is an endpoint in sing-box (it has addresses of its own), but a session-less one: the engine reports it
 	// ready, like the outbounds. With `system` off it runs in the engine's userspace stack and creates no device.
 	"wireguard": {typ: "wireguard", endpoint: true},
+	// MASQUE (CONNECT-IP: IP packets inside HTTP/3 or HTTP/2) is an endpoint of the same kind: it connects when it is used and reports
+	// no state.
+	"masque": {typ: "masque-client", endpoint: true, deny: masqueDenied},
+	// NaiveProxy is Chrome's own network stack (Cronet).
+	"naive": {typ: "naive"},
 }
 
 // CheckTunnel reports why options can't run as the protocol's tunnel, or nil.
@@ -642,8 +733,11 @@ var openConnectDenied = map[string]bool{
 	"allow_insecure_crypto": true,
 }
 
-// openConnectNotStored are the sign-in keys: the daemon adds them to the options in memory when the tunnel starts.
-var openConnectNotStored = map[string]bool{"username": true, "password": true}
+// onDemandDenied: with on_demand the session starts with the first packet and ends by itself, so its state would say nothing.
+var onDemandDenied = map[string]bool{"on_demand": true}
+
+// signInNotStored are the sign-in keys: the daemon adds them to the options in memory when the tunnel starts.
+var signInNotStored = map[string]bool{"username": true, "password": true}
 
 // options checks the tunnel's options and returns them as an object. Options
 // come from links and files and run in a privileged process: whatever could
@@ -669,10 +763,23 @@ func (t Tunnel) options(p protocol) (map[string]any, error) {
 			return nil, fmt.Errorf("option %q is not allowed for %s", k, t.Protocol)
 		}
 	}
-	if t.Protocol == "openconnect" {
-		if err := checkOpenConnect(o); err != nil {
-			return nil, err
-		}
+	var err error
+	switch t.Protocol {
+	case "openconnect":
+		err = checkOpenConnect(o)
+	case "sstp":
+		err = checkSSTP(o)
+	case "ikev2":
+		err = checkIKEv2(o)
+	case "masque":
+		err = checkMASQUE(o)
+	case "naive":
+		err = checkNaive(o)
+	case "hysteria2":
+		err = checkHysteria2(o)
+	}
+	if err != nil {
+		return nil, err
 	}
 	if _, err := checkShadowTLS(t.Protocol, o); err != nil {
 		return nil, err

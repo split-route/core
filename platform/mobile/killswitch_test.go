@@ -18,14 +18,26 @@ func covers(routes []netip.Prefix, a netip.Addr) bool {
 }
 
 func TestHoleRoutesWithoutLANTakeEverything(t *testing.T) {
-	v4, v6 := holeRoutes(false)
+	v4, v6 := holeRoutes(false, nil)
 	if joinRoutes(v4) != "0.0.0.0/0" || joinRoutes(v6) != "::/0" {
 		t.Fatalf("got %v %v", v4, v6)
 	}
 }
 
+func TestHoleRoutesLeaveOutTheExcludedNetworks(t *testing.T) {
+	v4, v6 := holeRoutes(false, []netip.Prefix{netip.MustParsePrefix("203.0.113.0/24"), netip.MustParsePrefix("203.0.113.7/32"), netip.MustParsePrefix("2001:db8::/32")})
+	for s, in := range map[string]bool{"203.0.113.7": false, "203.0.113.255": false, "203.0.112.255": true, "203.0.114.0": true, "192.168.1.1": true} {
+		if covers(v4, netip.MustParseAddr(s)) != in {
+			t.Errorf("%s: in the hole = %v, want %v", s, !in, in)
+		}
+	}
+	if covers(v6, netip.MustParseAddr("2001:db8::1")) || !covers(v6, netip.MustParseAddr("2001:db9::1")) {
+		t.Errorf("ipv6: %v", v6)
+	}
+}
+
 func TestHoleRoutesWithLANLeaveOnlyTheLocalNetworks(t *testing.T) {
-	v4, v6 := holeRoutes(true)
+	v4, v6 := holeRoutes(true, nil)
 	for _, s := range []string{"10.1.2.3", "172.16.0.1", "172.31.255.255", "192.168.1.1", "169.254.1.1", "224.0.0.251", "239.255.255.250", "255.255.255.255"} {
 		if covers(v4, netip.MustParseAddr(s)) {
 			t.Errorf("%s is local and must stay outside the hole", s)
@@ -83,13 +95,13 @@ func (p *ksPlatform) SetKillSwitch(on bool, v4, v6 string) error {
 func TestKillSwitchArmsAndReleases(t *testing.T) {
 	p := &ksPlatform{}
 	k := newKillSwitch(p)
-	if err := k.Set(true, false); err != nil {
+	if err := k.Set(true, false, nil); err != nil {
 		t.Fatal(err)
 	}
 	if armed, e := k.Status(); !armed || e != "" || !p.on || p.v4 != "0.0.0.0/0" || p.v6 != "::/0" {
 		t.Fatalf("armed=%v err=%q platform=%+v", armed, e, p)
 	}
-	if err := k.Set(false, false); err != nil {
+	if err := k.Set(false, false, nil); err != nil {
 		t.Fatal(err)
 	}
 	if armed, _ := k.Status(); armed || p.on || p.v4 != "" || p.v6 != "" {
@@ -100,7 +112,7 @@ func TestKillSwitchArmsAndReleases(t *testing.T) {
 func TestKillSwitchRefusalStopsTheApplyButReleaseNever(t *testing.T) {
 	p := &ksPlatform{fail: errors.New("the VPN permission was revoked")}
 	k := newKillSwitch(p)
-	if err := k.Set(true, true); err == nil {
+	if err := k.Set(true, true, nil); err == nil {
 		t.Fatal("arming that fails must fail the apply")
 	}
 	if armed, e := k.Status(); armed || e == "" {
@@ -108,17 +120,17 @@ func TestKillSwitchRefusalStopsTheApplyButReleaseNever(t *testing.T) {
 	}
 	// A re-arm that fails after an arm that worked is not armed either, whatever the phone still holds.
 	ok := newKillSwitch(&ksPlatform{})
-	if err := ok.Set(true, false); err != nil {
+	if err := ok.Set(true, false, nil); err != nil {
 		t.Fatal(err)
 	}
 	ok.p = &ksPlatform{fail: errors.New("no")}
-	if err := ok.Set(true, true); err == nil {
+	if err := ok.Set(true, true, nil); err == nil {
 		t.Fatal("must fail")
 	}
 	if armed, e := ok.Status(); armed || e == "" {
 		t.Fatalf("armed=%v err=%q", armed, e)
 	}
-	if err := k.Set(false, true); err != nil {
+	if err := k.Set(false, true, nil); err != nil {
 		t.Fatalf("turning it off must always work: %v", err)
 	}
 	if armed, _ := k.Status(); armed {

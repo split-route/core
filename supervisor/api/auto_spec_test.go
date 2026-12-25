@@ -44,6 +44,9 @@ func TestAutoSpecValidation(t *testing.T) {
 	if err := (Snapshot{Tunnels: autoTunnels(), Auto: &ok, Proxy: &ProxySpec{Port: 7890}}).Validate(); err == nil {
 		t.Error("auto select with the local proxy was accepted")
 	}
+	if err := (Snapshot{Tunnels: autoTunnels(), Auto: &ok, KillSwitch: true, Proxy: &ProxySpec{Port: 7890, LAN: true, Tun: true}}).Validate(); err != nil {
+		t.Errorf("auto select and the kill switch with the proxy beside the tun: %v", err)
+	}
 	if err := (Snapshot{Tunnels: autoTunnels(), Auto: mod(func(a *AutoSpec) { a.IntervalSec = 0; a.URL = "http://cp.cloudflare.com/generate_204" })}).Validate(); err != nil {
 		t.Errorf("defaults and an http address: %v", err)
 	}

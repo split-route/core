@@ -162,11 +162,14 @@ func TestValidFakeIPRange(t *testing.T) {
 	}
 }
 
-func TestProxyInboundOffTheLoopbackNeedsCredentials(t *testing.T) {
+func TestProxyInboundIsValidated(t *testing.T) {
 	ok := []Inbound{
 		{Mode: "proxy", Listen: "127.0.0.1", Port: 1080},
 		{Mode: "proxy", Listen: "0.0.0.0", Port: 1080, User: "u", Pass: "p"},
 		{Mode: "proxy", Listen: "::", Port: 1080, User: "u", Pass: "p"},
+		{Mode: "proxy", Listen: "0.0.0.0", Port: 1080},
+		{Mode: "tun", Listen: "0.0.0.0", Port: 1080, Stack: "gvisor"},
+		{Listen: "0.0.0.0", Port: 1080, User: "u", Pass: "p"},
 	}
 	for _, in := range ok {
 		if err := in.validate(); err != nil {
@@ -174,7 +177,9 @@ func TestProxyInboundOffTheLoopbackNeedsCredentials(t *testing.T) {
 		}
 	}
 	bad := []Inbound{
-		{Mode: "proxy", Listen: "0.0.0.0", Port: 1080},
+		{Mode: "tun", Port: 1080},
+		{Mode: "tun", Listen: "0.0.0.0"},
+		{Mode: "tun", Listen: "0.0.0.0", Port: 1080, Pass: "p"},
 		{Mode: "proxy", Listen: "192.168.1.5", Port: 1080, User: "u"},
 		{Mode: "proxy", Listen: "example.com", Port: 1080, User: "u", Pass: "p"},
 	}

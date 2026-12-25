@@ -367,10 +367,6 @@ func (es Entries) Count() int {
 		len(es.Ports) + len(es.PortRanges) + len(es.Apps) + len(es.Processes)
 }
 
-// MatchesPrograms is whether any entry names a program (an application or a process), which the engine can only match
-// by looking up which program owns each connection.
-func (es Entries) MatchesPrograms() bool { return len(es.Apps)+len(es.Processes) > 0 }
-
 // All returns the entries one by one, IPv4, IPv6, exact names, suffixes, ASNs.
 func (es Entries) All() []Entry {
 	out := make([]Entry, 0, es.Count())

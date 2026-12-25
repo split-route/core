@@ -20,6 +20,9 @@ type Endpoint struct {
 	Front string
 }
 
+// ErrNoServerAddress is TunnelEndpoint's error for a tunnel that finds its server through others (a Hysteria2 realm): there is no address of its own to measure.
+var ErrNoServerAddress = errors.New("the server has no address of its own")
+
 // udpProtocols are the protocols that carry nothing over TCP.
 var udpProtocols = map[string]bool{"wireguard": true, "hysteria": true, "hysteria2": true, "tuic": true}
 
@@ -34,12 +37,11 @@ func TunnelEndpoint(protocol string, options json.RawMessage) (Endpoint, error) 
 			Address string `json:"address"`
 			Port    any    `json:"port"`
 		} `json:"peers"`
-		Transport struct {
-			Type    string         `json:"type"`
-			Host    any            `json:"host"` // httpupgrade: a name; http: names
-			Headers map[string]any `json:"headers"`
-		} `json:"transport"`
-		Servers []struct {
+		Realm     any             `json:"realm"`
+		QUIC      bool            `json:"quic"`
+		Version   any             `json:"version"`
+		Transport json.RawMessage `json:"transport"` // an object, or IKEv2's plain name
+		Servers   []struct {
 			Server     string `json:"server"`
 			ServerPort any    `json:"server_port"`
 			Network    string `json:"network"`
@@ -47,6 +49,9 @@ func TunnelEndpoint(protocol string, options json.RawMessage) (Endpoint, error) 
 	}
 	if err := json.Unmarshal(options, &o); err != nil {
 		return Endpoint{}, fmt.Errorf("the options aren't valid: %w", err)
+	}
+	if o.Realm != nil {
+		return Endpoint{}, ErrNoServerAddress
 	}
 	if protocol == "openconnect" { // `server` is an https address with an optional port and path
 		u, err := openConnectServer(o.Server)
@@ -62,6 +67,33 @@ func TunnelEndpoint(protocol string, options json.RawMessage) (Endpoint, error) 
 			port = n
 		}
 		return Endpoint{Host: u.Hostname(), Port: port}, nil
+	}
+	var transport struct {
+		Type    string         `json:"type"`
+		Host    any            `json:"host"` // httpupgrade: a name; http: names
+		Headers map[string]any `json:"headers"`
+	}
+	ikeTransport := "udp"
+	if protocol == "ikev2" {
+		if len(o.Transport) > 0 {
+			if err := json.Unmarshal(o.Transport, &ikeTransport); err != nil {
+				return Endpoint{}, fmt.Errorf("the options aren't valid: %w", err)
+			}
+		}
+	} else if len(o.Transport) > 0 {
+		if err := json.Unmarshal(o.Transport, &transport); err != nil {
+			return Endpoint{}, fmt.Errorf("the options aren't valid: %w", err)
+		}
+	}
+	if o.ServerPort == nil { // the ports these two have when none is given
+		switch {
+		case protocol == "sstp" || protocol == "masque" || protocol == "naive":
+			o.ServerPort = 443.0
+		case protocol == "ikev2" && (ikeTransport == "udp" || ikeTransport == ""):
+			o.ServerPort = 500.0
+		case protocol == "ikev2":
+			o.ServerPort = 4500.0
+		}
 	}
 	if len(o.Servers) > 0 {
 		s := o.Servers[0]
@@ -89,7 +121,7 @@ func TunnelEndpoint(protocol string, options json.RawMessage) (Endpoint, error) 
 	if o.Server == "" || !ok {
 		return Endpoint{}, errors.New("the server's address is missing")
 	}
-	return Endpoint{Host: o.Server, Port: port, UDP: udpProtocols[protocol], Front: transportHost(o.Server, o.Transport.Type, o.Transport.Host, o.Transport.Headers)}, nil
+	return Endpoint{Host: o.Server, Port: port, UDP: udpProtocols[protocol] || protocol == "ikev2" && ikeTransport != "tcp" || protocol == "naive" && o.QUIC || protocol == "masque" && (o.Version == nil || o.Version == 0.0 || o.Version == 3.0), Front: transportHost(o.Server, transport.Type, transport.Host, transport.Headers)}, nil
 }
 
 // transportHost is the host a WebSocket, HTTPUpgrade or HTTP transport asks for, or "" when there is none or it is the server's own.

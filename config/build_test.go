@@ -104,7 +104,7 @@ func TestBuildNoServerDNS(t *testing.T) {
 		t.Fatal(err)
 	}
 	dns := parse(t, b)["dns"].(map[string]any)
-	if got, want := dnsRuleOrder(dns), []string{"social-dns:route>dns-t-home", "mode:direct:route>dns-direct", "mode:f:office:route>dns-t-office", "mode:f:home:route>dns-t-home"}; !reflect.DeepEqual(got, want) {
+	if got, want := dnsRuleOrder(dns), []string{"*:predefined", "social-dns:route>dns-t-home", "mode:direct:route>dns-direct", "mode:f:office:route>dns-t-office", "mode:f:home:route>dns-t-home"}; !reflect.DeepEqual(got, want) {
 		t.Errorf("dns rules = %v, want %v", got, want)
 	}
 	for _, d := range dns["servers"].([]any) {
@@ -128,7 +128,7 @@ func TestBuildRouting(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg := parse(t, b)
-	want := []string{"sniff", "hijack-dns", "private", "reject:ads", "route>direct:ir-cidr", "route>t-home:social", "route>selected:work",
+	want := []string{"reject", "sniff", "hijack-dns", "private", "reject:ads", "route>direct:ir-cidr", "route>t-home:social", "route>selected:work",
 		"mode:direct", "mode:block", "mode:neutral", "mode:f:office", "mode:f:home"}
 	if got := ruleOrder(cfg); !reflect.DeepEqual(got, want) {
 		t.Errorf("rule order:\n got %v\nwant %v", got, want)
@@ -155,7 +155,8 @@ func TestBuildRouting(t *testing.T) {
 	}
 	// Direct names resolve on the physical network (dns-direct). A list with its own OpenVPN tunnel asks that tunnel's pushed resolvers, and the settings' resolver
 	// through the same tunnel when they have no answer. The final route (the default tunnel, office) does the same, last.
-	want = []string{"ir-cidr-dns:route>dns-direct",
+	want = []string{"*:predefined", // Apple's service discovery
+		"ir-cidr-dns:route>dns-direct",
 		"social-dns:evaluate>dns-pushed-t-home", "social-dns:respond", "social-dns:route>dns-t-home",
 		"mode:direct:route>dns-direct",
 		"mode:f:office:evaluate>dns-pushed-t-office", "mode:f:office:respond", "mode:f:office:route>dns-t-office",
@@ -237,11 +238,69 @@ func TestBuildProxyMode(t *testing.T) {
 	if in["type"] != "mixed" || in["listen"] != "127.0.0.1" || in["listen_port"] != 18080.0 || in["users"] == nil {
 		t.Errorf("inbound = %v", in)
 	}
-	if got := ruleOrder(cfg); !reflect.DeepEqual(got, []string{"sniff", "mode:direct", "mode:block", "mode:neutral", "mode:f:office", "mode:f:home"}) {
+	if got := ruleOrder(cfg); !reflect.DeepEqual(got, []string{"reject", "sniff", "mode:direct", "mode:block", "mode:neutral", "mode:f:office", "mode:f:home"}) {
 		t.Errorf("rules in proxy mode = %v (no DNS hijack or private-address rule without a tun)", got)
 	}
 	if _, ok := cfg["route"].(map[string]any)["auto_detect_interface"]; ok {
 		t.Error("auto_detect_interface in proxy mode")
+	}
+}
+
+// The proxy beside the tun changes nothing of the tun, and other devices are kept to what they may reach.
+func TestBuildProxyBesideTheTun(t *testing.T) {
+	c := baseConfig(t)
+	c.Inbound = Inbound{}
+	alone, err := Build(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.Inbound = Inbound{Mode: "tun", Listen: "0.0.0.0", Port: 7890}
+	b, err := Build(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.Inbound.HTTPPort = 7891
+	both, err := Build(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if in := parse(t, both)["inbounds"].([]any); len(in) != 3 || in[2].(map[string]any)["type"] != "http" || in[2].(map[string]any)["listen"] != "0.0.0.0" || in[2].(map[string]any)["listen_port"] != 7891.0 {
+		t.Errorf("inbounds = %v: want HTTP on its own port too", in)
+	}
+	if n := strings.Count(string(both), `"proxy-in-http"`); n != 3 { // the inbound, and both guards
+		t.Errorf("the HTTP port is in %d places", n)
+	}
+	c.Inbound.HTTPPort = c.Inbound.Port
+	if _, err := Build(c); err == nil {
+		t.Error("one port for both")
+	}
+	c.Inbound.HTTPPort = 0
+	was, cfg := parse(t, alone), parse(t, b)
+	in := cfg["inbounds"].([]any)
+	if len(in) != 2 || !reflect.DeepEqual(in[0], was["inbounds"].([]any)[0]) {
+		t.Fatalf("inbounds = %v: want the same tun and a proxy", in)
+	}
+	if p := in[1].(map[string]any); p["type"] != "mixed" || p["listen"] != "0.0.0.0" || p["users"] != nil {
+		t.Errorf("proxy = %v", p)
+	}
+	guards := func(b map[string]any) []any {
+		all := b["route"].(map[string]any)["rules"].([]any)
+		n := len(all) - len(was["route"].(map[string]any)["rules"].([]any))
+		if !reflect.DeepEqual(all[n:], was["route"].(map[string]any)["rules"].([]any)) {
+			t.Error("the tun's own rules changed")
+		}
+		return all[:n]
+	}
+	if g := guards(cfg); len(g) != 2 {
+		t.Errorf("with no login: %d guards, want the loopback's and the private networks'", len(g))
+	}
+	c.Inbound.User, c.Inbound.Pass = "u", "p"
+	b, err = Build(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if g := guards(parse(t, b)); len(g) != 1 {
+		t.Errorf("with a login: %d guards, want the loopback's alone", len(g))
 	}
 }
 
@@ -338,7 +397,7 @@ func TestValidate(t *testing.T) {
 		"dns":              func(c *Config) { c.DNS.Remote = "dns.example:853" },
 		"log level":        func(c *Config) { c.Log.Level = "loud" },
 		"mode":             func(c *Config) { c.Inbound.Mode = "vpn" },
-		"proxy not local":  func(c *Config) { c.Inbound.Listen = "0.0.0.0" },
+		"proxy address":    func(c *Config) { c.Inbound.Listen = "example.com" },
 		"proxy port":       func(c *Config) { c.Inbound.Port = 0 },
 		"proxy user only":  func(c *Config) { c.Inbound.User = "u" },
 	}
@@ -577,7 +636,7 @@ func TestBuildBlockSTUN(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if i := stun(parse(t, b)); i != 1 {
+	if i := stun(parse(t, b)); i != 2 {
 		t.Errorf("the STUN rule is at %d: it must follow the sniff rule directly", i)
 	}
 }
@@ -674,9 +733,9 @@ func TestBuildBlockIPv6(t *testing.T) {
 	if !a || !d {
 		t.Errorf("tun address %v, dns rule %v", a, d)
 	}
-	// route rules: sniff, dns hijack, LAN, then the IPv6 rule.
+	// route rules: nothing in through a tunnel, sniff, dns hijack, LAN, then the IPv6 rule.
 	order := ruleOrder(cfg)
-	if r != 3 {
+	if r != 4 {
 		t.Errorf("the IPv6 rule is at %d in %v: it must follow the LAN rule", r, order)
 	}
 	if strings.Contains(string(b), `"strategy":"ipv4_only"`) {
@@ -704,6 +763,7 @@ func TestBuildTLSFragment(t *testing.T) {
 		tun("tls", "trojan", `{"type":"trojan","server":"a.example.com","server_port":443,"password":"x","tls":{"enabled":true}}`),
 		tun("own", "vmess", `{"type":"vmess","server":"a.example.com","server_port":443,"uuid":"b831381d-6324-4d53-ad4f-8cda48b30811","tls":{"enabled":true,"fragment":false}}`),
 		tun("ownrec", "vless", `{"type":"vless","server":"a.example.com","server_port":443,"uuid":"b831381d-6324-4d53-ad4f-8cda48b30811","tls":{"enabled":true,"record_fragment":true}}`),
+		tun("ownboth", "trojan", `{"type":"trojan","server":"a.example.com","server_port":443,"password":"x","tls":{"enabled":true,"fragment":true,"record_fragment":true}}`),
 		tun("tlsoff", "vless", `{"type":"vless","server":"a.example.com","server_port":443,"uuid":"b831381d-6324-4d53-ad4f-8cda48b30811","tls":{"enabled":false}}`),
 		tun("quic", "hysteria2", `{"type":"hysteria2","server":"a.example.com","server_port":443,"password":"x","tls":{"enabled":true}}`),
 	}
@@ -731,14 +791,17 @@ func TestBuildTLSFragment(t *testing.T) {
 		t.Errorf("fragment only: %v", got[TunnelTag("tls")])
 	}
 	got = tlsOf(true, true)
-	if got[TunnelTag("tls")]["fragment"] != true || got[TunnelTag("tls")]["record_fragment"] != true {
-		t.Errorf("both: %v", got[TunnelTag("tls")])
+	if got[TunnelTag("tls")]["fragment"] != true || got[TunnelTag("tls")]["record_fragment"] != nil {
+		t.Errorf("both: sing-box refuses the two together, so the TCP one is used: %v", got[TunnelTag("tls")])
 	}
 	if got[TunnelTag("own")]["fragment"] != false || got[TunnelTag("own")]["record_fragment"] != nil {
 		t.Errorf("a tunnel's own choice, even off, stays as it is: %v", got[TunnelTag("own")])
 	}
 	if got[TunnelTag("ownrec")]["record_fragment"] != true || got[TunnelTag("ownrec")]["fragment"] != nil {
 		t.Errorf("a tunnel that set one key keeps both as they are: %v", got[TunnelTag("ownrec")])
+	}
+	if own := tlsOf(false, false)[TunnelTag("ownboth")]; own["fragment"] != true || own["record_fragment"] != nil {
+		t.Errorf("a saved server with both keys must still load: %v", own)
 	}
 	for _, id := range []string{"tlsoff", "quic"} {
 		if got[TunnelTag(id)]["fragment"] != nil && got[TunnelTag(id)]["fragment"] != false {

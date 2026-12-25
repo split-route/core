@@ -45,6 +45,8 @@ type RuleSpec struct {
 	Protocol  []string `json:"protocol,omitempty"`
 	Client    []string `json:"client,omitempty"`
 	IPVersion int      `json:"ip_version,omitempty"`
+	// The network this device is on: in route rules too.
+	NetworkMatch
 
 	// RuleSets are rule-sets as people share them (a binary .srs or sing-box's JSON source), the files behind the rule's URLs: they
 	// are one field, which a connection any of them matches matches, joined with the others by Mode like any field.
@@ -58,15 +60,16 @@ var (
 )
 
 // RouteMatch is what a list adds to the route rule that sends it, because a rule-set can't say it: the sniffed protocol and
-// client and the IP version. And says how it joins the rule-set (the spec's mode), Invert negates the whole rule, and
+// client, the IP version and the network this device is on. And says how it joins the rule-set (the spec's mode), Invert negates the whole rule, and
 // HasSet is whether the list also has a rule-set (a list of only these fields has none).
 type RouteMatch struct {
 	Protocol  []string `json:"protocol,omitempty"`
 	Client    []string `json:"client,omitempty"`
 	IPVersion int      `json:"ip_version,omitempty"`
-	And       bool     `json:"and,omitempty"`
-	Invert    bool     `json:"invert,omitempty"`
-	HasSet    bool     `json:"has_set,omitempty"`
+	NetworkMatch
+	And    bool `json:"and,omitempty"`
+	Invert bool `json:"invert,omitempty"`
+	HasSet bool `json:"has_set,omitempty"`
 }
 
 // validate checks the values the way RuleSpec does; a nil match is fine.
@@ -74,18 +77,18 @@ func (m *RouteMatch) validate() error {
 	if m == nil {
 		return nil
 	}
-	if len(m.Protocol)+len(m.Client) == 0 && m.IPVersion == 0 {
-		return errors.New("a route match needs a protocol, a client or an IP version")
+	if len(m.Protocol)+len(m.Client)+m.count() == 0 && m.IPVersion == 0 {
+		return errors.New("a route match needs a protocol, a client, an IP version or a network")
 	}
-	return RuleSpec{Protocol: m.Protocol, Client: m.Client, IPVersion: m.IPVersion, Domain: []string{"x.example"}}.Validate()
+	return RuleSpec{Protocol: m.Protocol, Client: m.Client, IPVersion: m.IPVersion, NetworkMatch: m.NetworkMatch, Domain: []string{"x.example"}}.Validate()
 }
 
 // RouteMatch is the route-level part of the rule, or nil when it has none.
 func (s RuleSpec) RouteMatch() *RouteMatch {
-	if len(s.Protocol)+len(s.Client) == 0 && s.IPVersion == 0 {
+	if len(s.Protocol)+len(s.Client)+s.count() == 0 && s.IPVersion == 0 {
 		return nil
 	}
-	return &RouteMatch{Protocol: s.Protocol, Client: s.Client, IPVersion: s.IPVersion, And: s.Mode == "and", Invert: s.Invert, HasSet: s.HasSet()}
+	return &RouteMatch{Protocol: s.Protocol, Client: s.Client, IPVersion: s.IPVersion, NetworkMatch: s.NetworkMatch.normalized(), And: s.Mode == "and", Invert: s.Invert, HasSet: s.HasSet()}
 }
 
 // HasSet is whether any field goes into the rule-set file (everything but the route-level fields).
@@ -99,12 +102,7 @@ const MaxRuleValues = 100_000
 
 // Empty is whether no field has a value.
 func (s RuleSpec) Empty() bool {
-	return !s.HasSet() && len(s.Protocol)+len(s.Client) == 0 && s.IPVersion == 0
-}
-
-// Programs is whether the rule looks at which program a connection comes from.
-func (s RuleSpec) Programs() bool {
-	return len(s.ProcessName)+len(s.ProcessPath)+len(s.ProcessPathRegex)+len(s.Applications) > 0
+	return !s.HasSet() && s.RouteMatch() == nil
 }
 
 // Validate checks every value the way the engine will use it, and says which one is wrong.
@@ -128,7 +126,10 @@ func (s RuleSpec) Validate() error {
 	if s.IPVersion != 0 && s.IPVersion != 4 && s.IPVersion != 6 {
 		return fmt.Errorf("ip_version: %d is not 4 or 6", s.IPVersion)
 	}
-	n := len(s.Protocol) + len(s.Client)
+	if err := s.NetworkMatch.validate(); err != nil {
+		return err
+	}
+	n := len(s.Protocol) + len(s.Client) + s.count()
 	for _, f := range s.fields() {
 		n += len(f.values)
 		for _, v := range f.values {

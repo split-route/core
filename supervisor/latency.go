@@ -7,6 +7,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/split-route/core/config"
 	"github.com/split-route/core/supervisor/api"
 )
 
@@ -19,6 +20,8 @@ const (
 	latencyRuns     = 3                   // the samples auto select takes of a member for its jitter
 	latencySettle   = 3 * time.Second     // after the connection comes up or the tunnel changes, so a burst of changes is one run
 	latencyInterval = autoDefaultInterval // auto select's full pass
+	latencyFailGap  = 30 * time.Second    // a tunnel measured this lately is not measured again for a failed connection
+	onlineTimeout   = 4 * time.Second
 )
 
 // latencyHost is what the runner needs of the supervisor; the tests give it a fake.
@@ -28,6 +31,8 @@ type latencyHost interface {
 	defaultTunnel() string
 	// measure makes one request (or connect, or ping) through id.
 	measure(id string, o api.TestOptions) api.TestResult
+	// online is whether the network itself works, outside every tunnel: with it down, no answer says nothing about the server.
+	online(id string) bool
 }
 
 type latencyCtl struct {
@@ -42,9 +47,12 @@ type latencyCtl struct {
 	wasReady bool      // the last tick found the engine running
 	dueAt    time.Time // the next run
 	manual   bool
+	fails    chan string // tunnels a connection failed through
 }
 
-func newLatencyCtl(h latencyHost) *latencyCtl { return &latencyCtl{host: h, now: time.Now} }
+func newLatencyCtl(h latencyHost) *latencyCtl {
+	return &latencyCtl{host: h, now: time.Now, fails: make(chan string, 8)}
+}
 
 // configure takes the snapshot's measuring options. A change of them measures again soon.
 func (c *latencyCtl) configure(s *api.LatencySpec) {
@@ -65,6 +73,14 @@ func (c *latencyCtl) request() {
 	c.mu.Lock()
 	c.manual = true
 	c.mu.Unlock()
+}
+
+// failed is told, from the engine's goroutines, that a connection through id failed: it is measured at the next tick. Never blocks.
+func (c *latencyCtl) failed(id string) {
+	select {
+	case c.fails <- id:
+	default:
+	}
 }
 
 func (c *latencyCtl) status() *api.LatencyStatus {
@@ -99,6 +115,16 @@ func (c *latencyCtl) tick() {
 	if c.manual {
 		c.manual, c.dueAt = false, now
 	}
+	for drained := false; !drained; {
+		select {
+		case id := <-c.fails:
+			if id == cur && (c.result == nil || c.result.Tunnel != id || now.Sub(time.UnixMilli(c.result.AtMS)) >= latencyFailGap) {
+				c.dueAt = now
+			}
+		default:
+			drained = true
+		}
+	}
 	if now.Before(c.dueAt) {
 		c.mu.Unlock()
 		return
@@ -117,6 +143,7 @@ func (c *latencyCtl) tick() {
 func (c *latencyCtl) run(id string, spec api.LatencySpec, interval time.Duration) {
 	o := api.TestOptions{Method: spec.Method, URL: spec.URL, TimeoutMS: spec.TimeoutMS}
 	var times []int // 0: no answer
+	loaded := true  // false: a request was never made (the engine went down)
 	for range latencyRuns {
 		r := c.host.measure(id, o)
 		ms := 0
@@ -124,16 +151,22 @@ func (c *latencyCtl) run(id string, spec api.LatencySpec, interval time.Duration
 			ms = r.MS
 		}
 		times = append(times, ms)
+		loaded = loaded && !notAnAnswer(r)
+		sum := summarize(times)
+		sum.Tunnel = id
+		last := len(times) == latencyRuns
+		down := last && loaded && sum.PingMS == 0 && c.down(id, o)
 		c.mu.Lock()
 		if c.host.defaultTunnel() != id { // the default moved while it ran: these numbers are another tunnel's
 			c.running = false
 			c.mu.Unlock()
 			return
 		}
-		sum := summarize(times)
-		sum.Tunnel, sum.AtMS = id, c.now().UnixMilli()
+		sum.AtMS = c.now().UnixMilli()
+		// Until this run knows, what the last one found stands.
+		sum.Down = down || !last && sum.PingMS == 0 && c.result != nil && c.result.Tunnel == id && c.result.Down
 		c.result = &sum
-		if len(times) == latencyRuns {
+		if last {
 			c.running = false
 			c.dueAt = c.now().Add(interval)
 			c.mu.Unlock()
@@ -141,6 +174,17 @@ func (c *latencyCtl) run(id string, spec api.LatencySpec, interval time.Duration
 		}
 		c.mu.Unlock()
 	}
+}
+
+// down is whether the server of a run that got no answer is the one to blame. A TCP connect or a ping may go unanswered by a server
+// that works (UDP only, no echo), so after those a request through the tunnel decides.
+func (c *latencyCtl) down(id string, o api.TestOptions) bool {
+	if o.Method == api.TestTCP || o.Method == api.TestICMP {
+		if r := c.host.measure(id, api.TestOptions{}); r.Error == "" || notAnAnswer(r) {
+			return false
+		}
+	}
+	return c.host.online(id)
 }
 
 // summarize is the card's numbers for the requests so far (0 is no answer).
@@ -212,4 +256,39 @@ func (m latencyMeasurer) measure(id string, o api.TestOptions) api.TestResult {
 		res = m.a.host.test([]string{id}, o)
 	}
 	return res[id]
+}
+
+// onlineProbes are addresses that answer on nearly every network, asked for a bare TCP connect: nothing is sent.
+var onlineProbes = []config.Endpoint{{Host: "1.1.1.1", Port: 443}, {Host: "8.8.8.8", Port: 443}, {Host: "9.9.9.9", Port: 443}, {Host: "223.5.5.5", Port: 443}}
+
+// online is true once one of them, or the server itself, takes a connection from the physical interface.
+func (m latencyMeasurer) online(id string) bool {
+	bound, err := m.a.net.PhysicalInterface()
+	if err != nil {
+		return false
+	}
+	ask := onlineProbes
+	m.a.mu.Lock()
+	if ep, ok := m.a.endpoints[id]; ok && !ep.UDP {
+		ask = append(slices.Clone(ask), ep)
+	}
+	m.a.mu.Unlock()
+	ctx, cancel := context.WithTimeout(context.Background(), onlineTimeout)
+	defer cancel()
+	ok := make(chan bool, len(ask))
+	for _, ep := range ask {
+		go func() {
+			ip, err := resolveServer(ctx, m.a.net, ep.Host, bound)
+			if err == nil {
+				_, err = tcpConnect(ctx, m.a.net, ip, ep.Port, bound)
+			}
+			ok <- err == nil
+		}()
+	}
+	for range ask {
+		if <-ok {
+			return true
+		}
+	}
+	return false
 }

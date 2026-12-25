@@ -11,6 +11,7 @@ import (
 
 	"github.com/split-route/core/config"
 	"github.com/split-route/core/status"
+	"github.com/split-route/core/warp"
 )
 
 // Backend is what the socket needs from the daemon.
@@ -74,6 +75,35 @@ type Watcher interface {
 	// Subscribe returns the events from now on, and a cancel that ends the subscription (safe to call twice). The channel is
 	// closed when the subscriber falls behind: it then subscribes again and reads the status afresh.
 	Subscribe() (events <-chan Event, cancel func())
+}
+
+// LineTester is what a backend needs for SpeedTest and DirectIp (API rev 44).
+type LineTester interface {
+	SpeedTest(ctx context.Context, emit func(SpeedResult)) error
+	DirectIP(ctx context.Context) (ExitIP, error)
+}
+
+// WarpEnroller is what a backend needs for WarpAccount, WarpInfo and WarpRemove (API rev 48).
+type WarpEnroller interface {
+	WarpAccount(ctx context.Context, a warp.Account, tunnel, license string) (warp.Account, error)
+	WarpInfo(ctx context.Context, a warp.Account) (warp.Info, error)
+	WarpRemove(ctx context.Context, a warp.Account) error
+}
+
+// WarpPlace is one place a search for a WARP address has tried: MS is how long a request through it took, 0 when it didn't answer.
+type WarpPlace struct {
+	Done, Total      int
+	Protocol, Server string
+	Port, MS         int
+}
+
+// NetworkCheck is what works without the VPN.
+type NetworkCheck struct{ Network, Internet, DNS bool }
+
+// Finder is what a backend needs for WarpScan and CheckNetwork (API rev 48).
+type Finder interface {
+	WarpScan(ctx context.Context, keys []byte, serverName string, emit func(WarpPlace)) error
+	CheckNetwork(ctx context.Context) NetworkCheck
 }
 
 // TestStreamer is what a backend needs for TestStream (API rev 34).

@@ -79,8 +79,12 @@ func (h *host) markWaitingLocked(blocked map[string]string) {
 }
 
 func (h *host) applyLocked() {
-	// Each failed pass drops one tunnel, so this ends.
-	for attempt := 0; attempt <= len(h.wanted)+1; attempt++ {
+	if h.stopFirst {
+		h.stopLocked()
+		h.stopFirst = false
+	}
+	// Each failed pass drops one tunnel, or once the proxy beside the tun, so this ends.
+	for attempt := 0; attempt <= len(h.wanted)+2; attempt++ {
 		blocked := h.blockedLocked()
 		h.markWaitingLocked(blocked)
 		if _, selectedBlocked := blocked[h.selected]; !h.vpnOn || len(h.wanted) == 0 || h.wantedIndex(h.selected) < 0 || selectedBlocked {
@@ -101,6 +105,16 @@ func (h *host) applyLocked() {
 				continue
 			}
 		}
+		if in := h.inboundLocked(); in.Mode == "tun" && in.Port != 0 && strings.Contains(err.Error(), "proxy-in") {
+			h.proxyErr = err.Error() // the VPN matters more than sharing it: go on with the tun alone
+			continue
+		}
+		if h.warp != nil {
+			// No server is named, so it may be WARP's fault: nothing runs (going on without it would show what it hides), and the servers
+			// stay for when its settings change, or it is switched off.
+			h.err = err.Error()
+			return
+		}
 		if in := h.inboundLocked(); in.Mode == "proxy" && isListenError(err) {
 			// The proxy could not listen (a port taken): that is the proxy's, not any server's. The servers stay, so changing the port
 			// brings them back without retrying each of them.
@@ -117,12 +131,13 @@ func (h *host) applyLocked() {
 
 func (h *host) runLocked(cfg config.Config) error {
 	if h.eng == nil {
+		h.endScanLocked()
 		e, err := h.newEngine(cfg)
 		if err != nil {
 			return err
 		}
-		if p, ok := e.(interface{ OnPoolFail(func(string)) }); ok && h.poolFail != nil {
-			p.OnPoolFail(h.poolFail)
+		if p, ok := e.(interface{ OnDialFail(func(string)) }); ok && h.dialFail != nil {
+			p.OnDialFail(h.dialFail)
 		}
 		if err := e.Start(); err != nil {
 			e.Close()
@@ -169,8 +184,8 @@ func (h *host) buildLocked() config.Config {
 	if inbound.Mode == "" || inbound.Mode == "tun" { // the stack and the MTU are the tun's
 		inbound.Stack, inbound.MTU = h.tunStack, h.tunMTU
 	}
-	cfg := config.Config{WorkDir: h.workDir, Default: h.selected, BlockQUIC: h.blockQUIC, BlockSTUN: h.blockSTUN, BlockIPv6: h.blockIPv6, ExcludeApps: h.exclude, Ordered: h.ordered, Stats: h.stats, TLSFingerprint: h.tlsPrint, TLSFragment: h.tlsFrag, TLSRecordFragment: h.tlsRecord, Inbound: inbound,
-		DNS: config.DNS{Type: h.dnsType, Remote: h.dnsServer, Port: h.dnsPort, Path: h.dnsPath, FakeIP: h.fakeIP, FakeIPRange: h.fakeRange, Fallback: h.dnsMore, Direct: h.dnsDirect}, Log: config.Log{Level: "info"}}
+	cfg := config.Config{WorkDir: h.workDir, Default: h.selected, BlockQUIC: h.blockQUIC, BlockSTUN: h.blockSTUN, BlockIPv6: h.blockIPv6, ExcludeApps: h.exclude, TunExclude: h.tunExcl, Ordered: h.ordered, Stats: h.stats, TLSFingerprint: h.tlsPrint, TLSFragment: h.tlsFrag, TLSRecordFragment: h.tlsRecord, Inbound: inbound,
+		DNS: h.dns, UDPNAT: h.udpNAT, Warp: h.warp, Log: config.Log{Level: "warn"}} // of what is written to the log file: "info" has a line for every connection, with where it went
 	byName := map[string]string{}
 	blocked := h.blockedLocked()
 	for _, w := range h.wanted {
@@ -207,7 +222,7 @@ func (h *host) buildLocked() config.Config {
 		}
 	}
 	for _, l := range h.lists {
-		cl := config.List{ID: l.ID, Name: l.Name, Action: l.Action, Programs: l.Programs, IPs: l.IPs, Binary: l.Binary, Match: l.Match}
+		cl := config.List{ID: l.ID, Name: l.Name, Action: l.Action, IPs: l.IPs, Binary: l.Binary, Match: l.Match}
 		if l.Action == rules.Tunnel && l.Tunnel != "" {
 			if id, ok := byName[strings.ToLower(l.Tunnel)]; ok {
 				cl.Tunnel = id
@@ -225,7 +240,7 @@ func (h *host) buildLocked() config.Config {
 // secretInLog finds what sing's proxy servers put in the error of a failed login: the attempted password, or the raw
 // Proxy-Authorization header. A client that has the right password and a wrong user name would show the real one in the log, which
 // the control API returns.
-var secretInLog = regexp.MustCompile(`(?i)(password=|Proxy-Authorization=).*`)
+var secretInLog = regexp.MustCompile(`(?i)(password=|Proxy-Authorization=|tskey-).*`)
 
 // redactLog hides the credentials in an engine log line.
 func redactLog(s string) string { return secretInLog.ReplaceAllString(s, "${1}[hidden]") }

@@ -7,13 +7,15 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+
+	"github.com/split-route/core/config"
 )
 
 // leafTypes are the sing-box outbound types that are one server. Groups
 // (selector, urltest), direct, block and dns are not tunnels.
 var leafTypes = map[string]bool{
 	"vless": true, "vmess": true, "trojan": true, "shadowsocks": true, "hysteria2": true, "tuic": true, "anytls": true,
-	"hysteria": true, "socks": true, "http": true, "ssh": true, "snell": true,
+	"hysteria": true, "socks": true, "http": true, "ssh": true, "snell": true, "naive": true,
 }
 
 // parseSingBox reads the outbounds of a sing-box configuration. The options are
@@ -50,6 +52,10 @@ func parseSingBox(s string) (Result, error) {
 	for _, o := range c.Outbounds {
 		typ, _ := o["type"].(string)
 		tag, _ := o["tag"].(string)
+		if _, realm := o["realm"]; typ == "hysteria2" && realm {
+			res.add(realmNode(o, tag))
+			continue
+		}
 		switch {
 		case leafTypes[typ]:
 		case typ == "shadowtls":
@@ -102,6 +108,18 @@ func parseSingBox(s string) (Result, error) {
 			} else {
 				res.Nodes = append(res.Nodes, n)
 			}
+			continue
+		}
+		if proto := map[string]string{"sstp-client": "sstp", "ikev2-client": "ikev2"}[typ]; proto != "" {
+			if n, skip := signInNode(e, tag, proto); skip != nil {
+				res.Skipped = append(res.Skipped, *skip)
+			} else {
+				res.Nodes = append(res.Nodes, n)
+			}
+			continue
+		}
+		if typ == "masque-client" {
+			res.add(masqueNode(e, tag))
 			continue
 		}
 		if typ != "wireguard" {
@@ -178,12 +196,8 @@ func mergeShadowTLS(o, front map[string]any) string {
 // is asked for when the tunnel starts.
 func openConnectNode(e map[string]any, tag string) (Node, *Skip) {
 	label := nonEmpty(tag, "openconnect")
-	for key := range e { // sing-box reads a key without regard to case, so this does too
-		for _, k := range []string{"username", "password", "cookie", "form_entries"} {
-			if strings.EqualFold(key, k) {
-				return Node{}, &Skip{Label: label, Reason: fmt.Sprintf("%q can't be saved with the server: the sign-in is asked for when it connects", key)}
-			}
-		}
+	if skip := storedSignIn(e, label, "username", "password", "cookie", "form_entries"); skip != nil {
+		return Node{}, skip
 	}
 	server, _ := e["server"].(string)
 	raw := server
@@ -201,6 +215,94 @@ func openConnectNode(e map[string]any, tag string) (Node, *Skip) {
 		display += ":" + p
 	}
 	return Node{Name: nonEmpty(tag, u.Hostname()), Protocol: "openconnect", Options: e, Server: display}, nil
+}
+
+// storedSignIn refuses an endpoint that holds one of keys.
+func storedSignIn(e map[string]any, label string, keys ...string) *Skip {
+	for key := range e { // sing-box reads a key without regard to case, so this does too
+		for _, k := range keys {
+			if strings.EqualFold(key, k) {
+				return &Skip{Label: label, Reason: fmt.Sprintf("%q can't be saved with the server: the sign-in is asked for when it connects", key)}
+			}
+		}
+	}
+	return nil
+}
+
+// signInNode reads an SSTP or IKEv2 client endpoint. Like OpenConnect's, its user name and password are never saved with it.
+func signInNode(e map[string]any, tag, protocol string) (Node, *Skip) {
+	label := nonEmpty(tag, protocol)
+	if skip := storedSignIn(e, label, "username", "password"); skip != nil {
+		return Node{}, skip
+	}
+	delete(e, "tag")
+	delete(e, "domain_resolver")
+	delete(e, "system") // the engine's own
+	b, err := json.Marshal(e)
+	if err != nil {
+		return Node{}, &Skip{Label: label, Reason: "the options aren't valid"}
+	}
+	ep, err := config.TunnelEndpoint(protocol, b)
+	if err != nil {
+		return Node{}, &Skip{Label: label, Reason: err.Error()}
+	}
+	n := Node{Name: nonEmpty(tag, ep.Host), Protocol: protocol, Options: e, Server: endpoint{host: ep.Host, port: ep.Port}.display()}
+	if tls, ok := e["tls"].(map[string]any); ok && tls["insecure"] == true {
+		n.Warning = "Certificate checks are off for this server."
+	}
+	return n, nil
+}
+
+func (r *Result) add(n Node, skip *Skip) {
+	if skip != nil {
+		r.Skipped = append(r.Skipped, *skip)
+	} else {
+		r.Nodes = append(r.Nodes, n)
+	}
+}
+
+// realmNode reads a Hysteria2 server found through a realm: it has no address of its own.
+func realmNode(o map[string]any, tag string) (Node, *Skip) {
+	server := ""
+	if realm, ok := o["realm"].(map[string]any); ok {
+		if u, err := url.Parse(fmt.Sprint(realm["server_url"])); err == nil {
+			server = u.Hostname()
+		}
+	}
+	return checkedNode(o, tag, "hysteria2", server)
+}
+
+// masqueNode reads a MASQUE client endpoint. Its user name and password are the proxy's, like an HTTP proxy's, and stay with it.
+func masqueNode(e map[string]any, tag string) (Node, *Skip) {
+	b, err := json.Marshal(e)
+	if err != nil {
+		return Node{}, &Skip{Label: nonEmpty(tag, "masque"), Reason: "the options aren't valid"}
+	}
+	ep, err := config.TunnelEndpoint("masque", b)
+	if err != nil {
+		return Node{}, &Skip{Label: nonEmpty(tag, "masque"), Reason: err.Error()}
+	}
+	return checkedNode(e, tag, "masque", endpoint{host: ep.Host, port: ep.Port}.display())
+}
+
+// checkedNode is a server the engine has checked, without the keys that are the engine's own.
+func checkedNode(o map[string]any, tag, protocol, server string) (Node, *Skip) {
+	label := nonEmpty(tag, protocol)
+	for _, k := range config.EngineKeys {
+		delete(o, k)
+	}
+	b, err := json.Marshal(o)
+	if err != nil {
+		return Node{}, &Skip{Label: label, Reason: "the options aren't valid"}
+	}
+	if err := config.CheckTunnel(protocol, b); err != nil {
+		return Node{}, &Skip{Label: label, Reason: err.Error()}
+	}
+	n := Node{Name: nonEmpty(tag, server), Protocol: protocol, Options: o, Server: server}
+	if tls, ok := o["tls"].(map[string]any); ok && tls["insecure"] == true {
+		n.Warning = "Certificate checks are off for this server."
+	}
+	return n, nil
 }
 
 func nonEmpty(a, b string) string {

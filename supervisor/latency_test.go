@@ -16,9 +16,11 @@ type fakeLatencyHost struct {
 	calls   map[string]int
 	onCall  func(id string)
 	lastOpt api.TestOptions
+	offline bool
 }
 
-func (f *fakeLatencyHost) ready() bool { f.mu.Lock(); defer f.mu.Unlock(); return !f.off }
+func (f *fakeLatencyHost) ready() bool        { f.mu.Lock(); defer f.mu.Unlock(); return !f.off }
+func (f *fakeLatencyHost) online(string) bool { f.mu.Lock(); defer f.mu.Unlock(); return !f.offline }
 func (f *fakeLatencyHost) defaultTunnel() string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -202,4 +204,66 @@ func TestSupervisorMeasuresTheDefaultTunnelOnItsOwn(t *testing.T) {
 		t.Fatalf("status %+v", st)
 	}
 	a.RunLatency()
+}
+
+// A connection that fails measures the tunnel at once, but not again and again; three misses with a working network say it is down, and
+// that stands until a request is answered.
+func TestLatencyAFailedConnectionFindsAServerThatIsDown(t *testing.T) {
+	c, f, clock := latencyFixture(50, 50, 50, 0, 0, 0, 0, 60, 60)
+	c.tick()
+	*clock = clock.Add(latencySettle)
+	c.tick()
+	if st := c.status(); st.PingMS != 50 || st.Down {
+		t.Fatalf("status %+v", st)
+	}
+	c.failed("t1")
+	c.tick()
+	if f.calls["t1"] != 3 {
+		t.Fatal("measured again right after a good run")
+	}
+	*clock = clock.Add(latencyFailGap)
+	c.failed("t2") // not the default
+	c.tick()
+	if f.calls["t1"] != 3 {
+		t.Fatal("another tunnel's failure measured the default")
+	}
+	c.failed("t1")
+	c.tick()
+	if st := c.status(); f.calls["t1"] != 6 || !st.Down {
+		t.Fatalf("calls %d, status %+v", f.calls["t1"], st)
+	}
+	*clock = clock.Add(latencyFailGap)
+	var during []bool
+	f.onCall = func(string) { during = append(during, c.status().Down) }
+	c.failed("t1")
+	c.tick()
+	if len(during) != 3 || !during[1] { // the first request of this run was missed too: nothing new is known yet
+		t.Fatalf("down during the next run: %v", during)
+	}
+	if st := c.status(); st.Down || st.PingMS != 60 {
+		t.Fatalf("status after an answer %+v", st)
+	}
+}
+
+func TestLatencyNoAnswerIsNotAlwaysTheServersFault(t *testing.T) {
+	run := func(f *fakeLatencyHost, c *latencyCtl) api.LatencyStatus {
+		c.request()
+		c.tick()
+		return *c.status()
+	}
+	c, f, _ := latencyFixture()
+	f.offline = true
+	if run(f, c).Down {
+		t.Error("the network is down, not the server")
+	}
+	c, f, _ = latencyFixture(0, 0, 0, 70)
+	c.configure(&api.LatencySpec{Method: api.TestICMP})
+	if run(f, c).Down {
+		t.Error("the server ignores pings but carries requests")
+	}
+	c, f, _ = latencyFixture()
+	c.configure(&api.LatencySpec{Method: api.TestTCP})
+	if !run(f, c).Down {
+		t.Error("nothing answers at all: down")
+	}
 }

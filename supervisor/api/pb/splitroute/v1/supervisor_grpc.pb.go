@@ -43,6 +43,13 @@ const (
 	Supervisor_Restart_FullMethodName          = "/splitroute.v1.Supervisor/Restart"
 	Supervisor_Watch_FullMethodName            = "/splitroute.v1.Supervisor/Watch"
 	Supervisor_TestStream_FullMethodName       = "/splitroute.v1.Supervisor/TestStream"
+	Supervisor_SpeedTest_FullMethodName        = "/splitroute.v1.Supervisor/SpeedTest"
+	Supervisor_DirectIp_FullMethodName         = "/splitroute.v1.Supervisor/DirectIp"
+	Supervisor_WarpAccount_FullMethodName      = "/splitroute.v1.Supervisor/WarpAccount"
+	Supervisor_WarpInfo_FullMethodName         = "/splitroute.v1.Supervisor/WarpInfo"
+	Supervisor_WarpRemove_FullMethodName       = "/splitroute.v1.Supervisor/WarpRemove"
+	Supervisor_WarpScan_FullMethodName         = "/splitroute.v1.Supervisor/WarpScan"
+	Supervisor_CheckNetwork_FullMethodName     = "/splitroute.v1.Supervisor/CheckNetwork"
 )
 
 // SupervisorClient is the client API for Supervisor service.
@@ -73,6 +80,23 @@ type SupervisorClient interface {
 	// TestStream (API rev 34) is Test with each result sent as it is ready. Cancelling the call stops the rest of the run, and
 	// what was cancelled is neither sent nor recorded.
 	TestStream(ctx context.Context, in *TestStreamRequest, opts ...grpc.CallOption) (grpc.ServerStreamingClient[TestEvent], error)
+	// SpeedTest (API rev 44) measures the line through the default tunnel, or without one while the VPN is off. Every event has all
+	// that is known so far; the last one's phase is done. Cancelling the call ends the test. One runs at a time.
+	SpeedTest(ctx context.Context, in *SpeedTestRequest, opts ...grpc.CallOption) (grpc.ServerStreamingClient[SpeedTestEvent], error)
+	// DirectIp (API rev 44) is the address the internet sees outside the VPN: what a leak would show.
+	DirectIp(ctx context.Context, in *DirectIpRequest, opts ...grpc.CallOption) (*ExitIpResponse, error)
+	// WarpAccount (API rev 48) makes a Cloudflare WARP account, or gives one new keys (for the other tunnel) or a license key. The service
+	// keeps nothing of it. A refused license is INVALID_ARGUMENT, an account Cloudflare no longer knows NOT_FOUND.
+	WarpAccount(ctx context.Context, in *WarpAccountRequest, opts ...grpc.CallOption) (*WarpAccountResponse, error)
+	// WarpInfo (API rev 48) is what Cloudflare says of an account, WarpRemove (API rev 48) takes this device off it, which frees a place on a
+	// license key. An account Cloudflare no longer knows is NOT_FOUND for the first, and done for the second.
+	WarpInfo(ctx context.Context, in *WarpInfoRequest, opts ...grpc.CallOption) (*WarpInfoResponse, error)
+	WarpRemove(ctx context.Context, in *WarpRemoveRequest, opts ...grpc.CallOption) (*WarpRemoveResponse, error)
+	// WarpScan (API rev 48) tries the places WARP answers at, for the tunnel the keys are for, and streams each as it is known. Only while the
+	// VPN is off; turning it on ends the search.
+	WarpScan(ctx context.Context, in *WarpScanRequest, opts ...grpc.CallOption) (grpc.ServerStreamingClient[WarpScanEvent], error)
+	// CheckNetwork (API rev 48) is what works around the VPN.
+	CheckNetwork(ctx context.Context, in *CheckNetworkRequest, opts ...grpc.CallOption) (*CheckNetworkResponse, error)
 }
 
 type supervisorClient struct {
@@ -251,6 +275,94 @@ func (c *supervisorClient) TestStream(ctx context.Context, in *TestStreamRequest
 // This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
 type Supervisor_TestStreamClient = grpc.ServerStreamingClient[TestEvent]
 
+func (c *supervisorClient) SpeedTest(ctx context.Context, in *SpeedTestRequest, opts ...grpc.CallOption) (grpc.ServerStreamingClient[SpeedTestEvent], error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	stream, err := c.cc.NewStream(ctx, &Supervisor_ServiceDesc.Streams[2], Supervisor_SpeedTest_FullMethodName, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	x := &grpc.GenericClientStream[SpeedTestRequest, SpeedTestEvent]{ClientStream: stream}
+	if err := x.ClientStream.SendMsg(in); err != nil {
+		return nil, err
+	}
+	if err := x.ClientStream.CloseSend(); err != nil {
+		return nil, err
+	}
+	return x, nil
+}
+
+// This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
+type Supervisor_SpeedTestClient = grpc.ServerStreamingClient[SpeedTestEvent]
+
+func (c *supervisorClient) DirectIp(ctx context.Context, in *DirectIpRequest, opts ...grpc.CallOption) (*ExitIpResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ExitIpResponse)
+	err := c.cc.Invoke(ctx, Supervisor_DirectIp_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *supervisorClient) WarpAccount(ctx context.Context, in *WarpAccountRequest, opts ...grpc.CallOption) (*WarpAccountResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(WarpAccountResponse)
+	err := c.cc.Invoke(ctx, Supervisor_WarpAccount_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *supervisorClient) WarpInfo(ctx context.Context, in *WarpInfoRequest, opts ...grpc.CallOption) (*WarpInfoResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(WarpInfoResponse)
+	err := c.cc.Invoke(ctx, Supervisor_WarpInfo_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *supervisorClient) WarpRemove(ctx context.Context, in *WarpRemoveRequest, opts ...grpc.CallOption) (*WarpRemoveResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(WarpRemoveResponse)
+	err := c.cc.Invoke(ctx, Supervisor_WarpRemove_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *supervisorClient) WarpScan(ctx context.Context, in *WarpScanRequest, opts ...grpc.CallOption) (grpc.ServerStreamingClient[WarpScanEvent], error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	stream, err := c.cc.NewStream(ctx, &Supervisor_ServiceDesc.Streams[3], Supervisor_WarpScan_FullMethodName, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	x := &grpc.GenericClientStream[WarpScanRequest, WarpScanEvent]{ClientStream: stream}
+	if err := x.ClientStream.SendMsg(in); err != nil {
+		return nil, err
+	}
+	if err := x.ClientStream.CloseSend(); err != nil {
+		return nil, err
+	}
+	return x, nil
+}
+
+// This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
+type Supervisor_WarpScanClient = grpc.ServerStreamingClient[WarpScanEvent]
+
+func (c *supervisorClient) CheckNetwork(ctx context.Context, in *CheckNetworkRequest, opts ...grpc.CallOption) (*CheckNetworkResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(CheckNetworkResponse)
+	err := c.cc.Invoke(ctx, Supervisor_CheckNetwork_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // SupervisorServer is the server API for Supervisor service.
 // All implementations must embed UnimplementedSupervisorServer
 // for forward compatibility.
@@ -279,6 +391,23 @@ type SupervisorServer interface {
 	// TestStream (API rev 34) is Test with each result sent as it is ready. Cancelling the call stops the rest of the run, and
 	// what was cancelled is neither sent nor recorded.
 	TestStream(*TestStreamRequest, grpc.ServerStreamingServer[TestEvent]) error
+	// SpeedTest (API rev 44) measures the line through the default tunnel, or without one while the VPN is off. Every event has all
+	// that is known so far; the last one's phase is done. Cancelling the call ends the test. One runs at a time.
+	SpeedTest(*SpeedTestRequest, grpc.ServerStreamingServer[SpeedTestEvent]) error
+	// DirectIp (API rev 44) is the address the internet sees outside the VPN: what a leak would show.
+	DirectIp(context.Context, *DirectIpRequest) (*ExitIpResponse, error)
+	// WarpAccount (API rev 48) makes a Cloudflare WARP account, or gives one new keys (for the other tunnel) or a license key. The service
+	// keeps nothing of it. A refused license is INVALID_ARGUMENT, an account Cloudflare no longer knows NOT_FOUND.
+	WarpAccount(context.Context, *WarpAccountRequest) (*WarpAccountResponse, error)
+	// WarpInfo (API rev 48) is what Cloudflare says of an account, WarpRemove (API rev 48) takes this device off it, which frees a place on a
+	// license key. An account Cloudflare no longer knows is NOT_FOUND for the first, and done for the second.
+	WarpInfo(context.Context, *WarpInfoRequest) (*WarpInfoResponse, error)
+	WarpRemove(context.Context, *WarpRemoveRequest) (*WarpRemoveResponse, error)
+	// WarpScan (API rev 48) tries the places WARP answers at, for the tunnel the keys are for, and streams each as it is known. Only while the
+	// VPN is off; turning it on ends the search.
+	WarpScan(*WarpScanRequest, grpc.ServerStreamingServer[WarpScanEvent]) error
+	// CheckNetwork (API rev 48) is what works around the VPN.
+	CheckNetwork(context.Context, *CheckNetworkRequest) (*CheckNetworkResponse, error)
 	mustEmbedUnimplementedSupervisorServer()
 }
 
@@ -333,6 +462,27 @@ func (UnimplementedSupervisorServer) Watch(*WatchRequest, grpc.ServerStreamingSe
 }
 func (UnimplementedSupervisorServer) TestStream(*TestStreamRequest, grpc.ServerStreamingServer[TestEvent]) error {
 	return status.Errorf(codes.Unimplemented, "method TestStream not implemented")
+}
+func (UnimplementedSupervisorServer) SpeedTest(*SpeedTestRequest, grpc.ServerStreamingServer[SpeedTestEvent]) error {
+	return status.Errorf(codes.Unimplemented, "method SpeedTest not implemented")
+}
+func (UnimplementedSupervisorServer) DirectIp(context.Context, *DirectIpRequest) (*ExitIpResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method DirectIp not implemented")
+}
+func (UnimplementedSupervisorServer) WarpAccount(context.Context, *WarpAccountRequest) (*WarpAccountResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method WarpAccount not implemented")
+}
+func (UnimplementedSupervisorServer) WarpInfo(context.Context, *WarpInfoRequest) (*WarpInfoResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method WarpInfo not implemented")
+}
+func (UnimplementedSupervisorServer) WarpRemove(context.Context, *WarpRemoveRequest) (*WarpRemoveResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method WarpRemove not implemented")
+}
+func (UnimplementedSupervisorServer) WarpScan(*WarpScanRequest, grpc.ServerStreamingServer[WarpScanEvent]) error {
+	return status.Errorf(codes.Unimplemented, "method WarpScan not implemented")
+}
+func (UnimplementedSupervisorServer) CheckNetwork(context.Context, *CheckNetworkRequest) (*CheckNetworkResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method CheckNetwork not implemented")
 }
 func (UnimplementedSupervisorServer) mustEmbedUnimplementedSupervisorServer() {}
 func (UnimplementedSupervisorServer) testEmbeddedByValue()                    {}
@@ -611,6 +761,118 @@ func _Supervisor_TestStream_Handler(srv interface{}, stream grpc.ServerStream) e
 // This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
 type Supervisor_TestStreamServer = grpc.ServerStreamingServer[TestEvent]
 
+func _Supervisor_SpeedTest_Handler(srv interface{}, stream grpc.ServerStream) error {
+	m := new(SpeedTestRequest)
+	if err := stream.RecvMsg(m); err != nil {
+		return err
+	}
+	return srv.(SupervisorServer).SpeedTest(m, &grpc.GenericServerStream[SpeedTestRequest, SpeedTestEvent]{ServerStream: stream})
+}
+
+// This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
+type Supervisor_SpeedTestServer = grpc.ServerStreamingServer[SpeedTestEvent]
+
+func _Supervisor_DirectIp_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(DirectIpRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(SupervisorServer).DirectIp(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: Supervisor_DirectIp_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(SupervisorServer).DirectIp(ctx, req.(*DirectIpRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _Supervisor_WarpAccount_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(WarpAccountRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(SupervisorServer).WarpAccount(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: Supervisor_WarpAccount_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(SupervisorServer).WarpAccount(ctx, req.(*WarpAccountRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _Supervisor_WarpInfo_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(WarpInfoRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(SupervisorServer).WarpInfo(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: Supervisor_WarpInfo_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(SupervisorServer).WarpInfo(ctx, req.(*WarpInfoRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _Supervisor_WarpRemove_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(WarpRemoveRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(SupervisorServer).WarpRemove(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: Supervisor_WarpRemove_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(SupervisorServer).WarpRemove(ctx, req.(*WarpRemoveRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _Supervisor_WarpScan_Handler(srv interface{}, stream grpc.ServerStream) error {
+	m := new(WarpScanRequest)
+	if err := stream.RecvMsg(m); err != nil {
+		return err
+	}
+	return srv.(SupervisorServer).WarpScan(m, &grpc.GenericServerStream[WarpScanRequest, WarpScanEvent]{ServerStream: stream})
+}
+
+// This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
+type Supervisor_WarpScanServer = grpc.ServerStreamingServer[WarpScanEvent]
+
+func _Supervisor_CheckNetwork_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(CheckNetworkRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(SupervisorServer).CheckNetwork(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: Supervisor_CheckNetwork_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(SupervisorServer).CheckNetwork(ctx, req.(*CheckNetworkRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // Supervisor_ServiceDesc is the grpc.ServiceDesc for Supervisor service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -670,6 +932,26 @@ var Supervisor_ServiceDesc = grpc.ServiceDesc{
 			MethodName: "Restart",
 			Handler:    _Supervisor_Restart_Handler,
 		},
+		{
+			MethodName: "DirectIp",
+			Handler:    _Supervisor_DirectIp_Handler,
+		},
+		{
+			MethodName: "WarpAccount",
+			Handler:    _Supervisor_WarpAccount_Handler,
+		},
+		{
+			MethodName: "WarpInfo",
+			Handler:    _Supervisor_WarpInfo_Handler,
+		},
+		{
+			MethodName: "WarpRemove",
+			Handler:    _Supervisor_WarpRemove_Handler,
+		},
+		{
+			MethodName: "CheckNetwork",
+			Handler:    _Supervisor_CheckNetwork_Handler,
+		},
 	},
 	Streams: []grpc.StreamDesc{
 		{
@@ -680,6 +962,16 @@ var Supervisor_ServiceDesc = grpc.ServiceDesc{
 		{
 			StreamName:    "TestStream",
 			Handler:       _Supervisor_TestStream_Handler,
+			ServerStreams: true,
+		},
+		{
+			StreamName:    "SpeedTest",
+			Handler:       _Supervisor_SpeedTest_Handler,
+			ServerStreams: true,
+		},
+		{
+			StreamName:    "WarpScan",
+			Handler:       _Supervisor_WarpScan_Handler,
 			ServerStreams: true,
 		},
 	},

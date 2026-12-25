@@ -37,6 +37,14 @@ const (
 	autoNetSettle    = 2 * time.Second
 	autoFailGap      = 15 * time.Second // a member tested this lately is not tested again for a failed connection
 	autoCacheMaxAge  = 24 * time.Hour
+
+	// The speed strategy downloads this from the best few by delay, one at a time so they don't share the line, for at most
+	// autoSpeedLong each, and not again within autoSpeedGap whatever starts a full pass (a phone that changes networks would spend
+	// the person's data): at most 48 MB a run.
+	autoSpeedURL  = "https://speed.cloudflare.com/__down?bytes=8000000"
+	autoSpeedTop  = 5
+	autoSpeedLong = 4 * time.Second
+	autoSpeedGap  = 10 * time.Minute
 )
 
 // autoHost is what the controller needs of the host; the tests give it a fake.
@@ -45,6 +53,8 @@ type autoHost interface {
 	ready() bool
 	// test measures the tunnels, a few at a time.
 	test(ids []string, o api.TestOptions) map[string]api.TestResult
+	// speed downloads through id and returns kbit/s, 0 when it could not.
+	speed(id string) int
 	// switchTo makes id the default tunnel without restarting the engine where it can be avoided. It refuses one not wanted.
 	switchTo(id string) error
 	// setPool shares the default route over p's tunnels, one connection at a time; nil goes back to the one default tunnel.
@@ -96,6 +106,8 @@ type autoCtl struct {
 	from       string
 	reason     string
 	switchAt   time.Time
+	speedAt    time.Time // when the speeds were last measured
+	speedOwed  bool      // the last full pass came too soon after that to measure them again
 }
 
 var errNotWanted = errors.New("the tunnel is not loaded")
@@ -120,7 +132,7 @@ func (c *autoCtl) configure(spec *api.AutoSpec, seed string) string {
 			c.current, c.samples, c.active = "", map[string]autoSample{}, nil
 			c.passAt, c.switchedAt, c.recent, c.nextFull, c.nextHealth = time.Time{}, time.Time{}, nil, time.Time{}, time.Time{}
 			c.misses, c.retry = map[string]int{}, map[string]bool{}
-			c.none, c.from, c.reason, c.switchAt = false, "", "", time.Time{}
+			c.none, c.from, c.reason, c.switchAt, c.speedAt = false, "", "", time.Time{}, time.Time{}
 			c.pushPoolLocked()
 		}
 		return ""
@@ -131,6 +143,7 @@ func (c *autoCtl) configure(spec *api.AutoSpec, seed string) string {
 	cp := *spec
 	cp.Members = slices.Clone(spec.Members)
 	c.spec, c.opts = &cp, resolveAuto(cp)
+	c.speedAt, c.speedOwed = time.Time{}, false
 	c.gen++
 	for id := range c.samples {
 		if !slices.Contains(c.opts.members, id) {
@@ -167,7 +180,7 @@ func (c *autoCtl) configure(spec *api.AutoSpec, seed string) string {
 	return c.current
 }
 
-// memberFailed is told, from the engine's goroutines, that a connection through a member of the set failed. It only queues the
+// memberFailed is told, from the engine's goroutines, that a connection through the default tunnel or a member of the pool failed. It only queues the
 // member (never blocks, never takes mu): the next tick tests it.
 func (c *autoCtl) memberFailed(id string) {
 	select {
@@ -281,12 +294,22 @@ func (c *autoCtl) tick() {
 		if o.strategy == api.AutoGaming {
 			jit = c.jitterOf(c.topOf(all, o), all, to)
 		}
+		if o.strategy == api.AutoSpeed {
+			c.partial(gen, rest, more) // a dead server is left before the downloads, which take a while
+			c.measureSpeeds(gen, o, all)
+			ids = nil
+		}
 		c.finish(gen, full, ids, res, jit, all)()
 		return
 	}
 	var jit map[string]int
 	if full && o.strategy == api.AutoGaming {
 		jit = c.jitterOf(c.topOf(res, o), res, to)
+	}
+	if full && o.strategy == api.AutoSpeed {
+		c.partial(gen, ids, res)
+		c.measureSpeeds(gen, o, res)
+		ids = nil
 	}
 	c.finish(gen, full, ids, res, jit, res)()
 }
@@ -307,6 +330,51 @@ func (c *autoCtl) runTest(ids []string, to api.TestOptions) map[string]api.TestR
 		}
 	}
 	return res
+}
+
+// measureSpeeds downloads through the members of the lowest delay and the current one (it is the one to beat), unless that was done a
+// moment ago, and keeps the speeds in the samples. A member that was not measured now has none: an old speed of another hour or
+// network would win against fresh ones.
+func (c *autoCtl) measureSpeeds(gen uint64, o autoOpts, res map[string]api.TestResult) {
+	c.mu.Lock()
+	recent := !c.speedAt.IsZero() && c.now().Sub(c.speedAt) < autoSpeedGap
+	c.speedOwed = recent
+	current := c.current
+	c.mu.Unlock()
+	o.active = autoSpeedTop
+	top := c.topOf(res, o)
+	if recent || len(top) == 0 {
+		return
+	}
+	if r := res[current]; r.Error == "" && r.MS > 0 && !slices.Contains(top, current) {
+		top = append(top, current)
+	}
+	speeds := map[string]int{}
+	for _, id := range top {
+		c.mu.Lock()
+		stale := gen != c.gen
+		c.mu.Unlock()
+		if stale || !c.host.ready() {
+			return
+		}
+		if kbps := c.host.speed(id); kbps > 0 {
+			speeds[id] = kbps
+		}
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if gen != c.gen || c.spec == nil {
+		return
+	}
+	c.speedAt = c.now()
+	c.opts.speedless = len(speeds) == 0
+	for id, s := range c.samples {
+		s.kbps = speeds[id]
+		c.samples[id] = s
+	}
+	if c.opts.speedless {
+		c.note("auto: no speed could be measured: choosing by delay")
+	}
 }
 
 // jitterOf is two more samples of the best few, for their jitter (gaming).
@@ -457,7 +525,7 @@ func (c *autoCtl) record(ids []string, res map[string]api.TestResult, at time.Ti
 			continue
 		}
 		if r.Error == "" && r.MS > 0 {
-			c.samples[id] = autoSample{ms: r.MS, jitter: c.samples[id].jitter, at: at}
+			c.samples[id] = autoSample{ms: r.MS, jitter: c.samples[id].jitter, kbps: c.samples[id].kbps, at: at}
 			delete(c.misses, id)
 			continue
 		}
@@ -513,6 +581,10 @@ func (c *autoCtl) finish(gen uint64, full bool, ids []string, res map[string]api
 			c.allFail = 0
 		} else if c.allFail++; c.allFail < autoMissesToFail {
 			c.nextFull = now.Add(autoRecheck)
+		}
+		// A pass inside the gap measured no speeds: once more when the gap is over, for the network or the servers it started for.
+		if again := c.speedAt.Add(autoSpeedGap); c.speedOwed && again.Before(c.nextFull) {
+			c.nextFull = again
 		}
 	}
 	c.decideLocked(now)
@@ -600,6 +672,12 @@ func (c *autoCtl) status() *api.AutoStatus {
 	}
 	for id, smp := range c.samples {
 		s.Results[id] = smp.ms
+		if smp.kbps > 0 {
+			if s.Speeds == nil {
+				s.Speeds = map[string]int{}
+			}
+			s.Speeds[id] = smp.kbps
+		}
 	}
 	if !c.passAt.IsZero() {
 		s.PassAtMS = c.passAt.UnixMilli()
@@ -638,6 +716,29 @@ func (h *host) ready() bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	return h.vpnOn && h.eng != nil
+}
+
+// speedMeter is an engine that can measure a download (core's Instance does).
+type speedMeter interface {
+	Speed(ctx context.Context, id, link string, long time.Duration) (int, error)
+}
+
+// speed downloads through id. The connection and the answer have the test timeout; the VPN turning off ends it.
+func (h *host) speed(id string) int {
+	h.mu.Lock()
+	eng, stop := h.eng, h.testStop
+	h.mu.Unlock()
+	m, ok := eng.(speedMeter)
+	if !ok {
+		return 0
+	}
+	ctx, cancel := context.WithTimeout(stop, h.testTimeout+autoSpeedLong)
+	defer cancel()
+	kbps, err := m.Speed(ctx, id, autoSpeedURL, autoSpeedLong)
+	if err != nil {
+		return 0
+	}
+	return kbps
 }
 
 // switchTo moves the default tunnel to id now, with no settle delay. A tunnel that is not wanted is refused.

@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/sagernet/sing-box/adapter"
+	C "github.com/sagernet/sing-box/constant"
 	"github.com/split-route/core/status"
 )
 
@@ -15,7 +16,7 @@ const challengeBrowser = "browser"
 
 const browserUnsupported = "this server asks for a browser sign-in (single sign-on), which isn't supported yet"
 
-// session is a login-session endpoint (OpenVPN, OpenConnect) as the engine drives it: its status, a channel that closes when
+// session is a login-session endpoint (OpenVPN, OpenConnect, SSTP, IKEv2) as the engine drives it: its status, a channel that closes when
 // the status changes, and the answer to (or the giving up on) a challenge it asks.
 type session interface {
 	status(id string) status.TunnelStatus
@@ -26,89 +27,60 @@ type session interface {
 
 // asSession wraps an endpoint the engine loaded, or returns nil when it has no session of its own (WireGuard).
 func asSession(ep adapter.Endpoint) session {
-	switch v := ep.(type) {
-	case adapter.OpenVPNEndpoint:
-		return openVPNSession{v}
-	case adapter.OpenConnectEndpoint:
-		return openConnectSession{v}
+	if v, ok := ep.(adapter.VPNEndpoint); ok {
+		return vpnSession{v}
 	}
 	return nil
 }
 
-type openVPNSession struct{ ep adapter.OpenVPNEndpoint }
+// vpnSession is any of sing-box's VPN clients. Only OpenVPN and OpenConnect ask questions (adapter.VPNAuthEndpoint); SSTP and IKEv2
+// have the whole sign-in from the start, and a refused one is a terminal error.
+type vpnSession struct{ ep adapter.VPNEndpoint }
 
-func (s openVPNSession) status(id string) status.TunnelStatus {
-	return convertOpenVPN(id, s.ep.OpenVPNStatus())
+func (s vpnSession) status(id string) status.TunnelStatus {
+	return convertSession(id, s.ep.VPNStatus())
 }
-func (s openVPNSession) updated() <-chan struct{} { return s.ep.StatusUpdated() }
-func (s openVPNSession) cancel(id string) error   { return s.ep.CancelChallenge(id) }
-func (s openVPNSession) answer(id string, r status.ChallengeResponse) error {
-	return s.ep.CompleteChallenge(id, adapter.OpenVPNChallengeResponse{Username: r.Username, Password: r.Password, Secret: r.Secret})
-}
+func (s vpnSession) updated() <-chan struct{} { return s.ep.StatusUpdated() }
 
-// convertOpenVPN is an OpenVPN endpoint's status as the tunnel's.
-func convertOpenVPN(id string, s adapter.OpenVPNStatus) status.TunnelStatus {
-	st := status.TunnelStatus{ID: id, Error: refuseWording(s.Error)}
-	switch s.State {
-	case adapter.OpenVPNStateConnected:
-		st.State = status.StateConnected
-	case adapter.OpenVPNStateAuthPending:
-		st.State = status.StateNeedsAuth
-	case adapter.OpenVPNStateError:
-		st.State = status.StateFailed
-	default:
-		st.State = status.StateConnecting
+func (s vpnSession) cancel(id string) error {
+	if a, ok := s.ep.(adapter.VPNAuthEndpoint); ok {
+		return a.CancelAuthChallenge(id)
 	}
-	if ti := s.TunnelInfo; ti != nil {
-		info := &status.TunnelInfo{Server: ti.Server, Network: ti.Network, Cipher: ti.Cipher, MTU: int(ti.MTU), Since: ti.ConnectedSince}
-		for _, p := range ti.IPv4 {
-			info.IPv4 = append(info.IPv4, p.String())
-		}
-		for _, p := range ti.IPv6 {
-			info.IPv6 = append(info.IPv6, p.String())
-		}
-		for _, a := range ti.DNS {
-			info.DNS = append(info.DNS, a.String())
-		}
-		st.Info = info
-	}
-	if c := s.Challenge; c != nil {
-		st.Challenge = &status.Challenge{ID: c.ID, Kind: c.Kind, Username: c.Username, Message: c.Message, URL: c.URL,
-			SecretMessage: c.SecretMessage, Echo: c.Echo, PreviousError: c.PreviousError, Deadline: c.Deadline}
-	}
-	return st
+	return adapter.ErrNoPendingVPNAuthChallenge
 }
 
-type openConnectSession struct{ ep adapter.OpenConnectEndpoint }
-
-func (s openConnectSession) status(id string) status.TunnelStatus {
-	return convertOpenConnect(id, s.ep.OpenConnectStatus())
-}
-func (s openConnectSession) updated() <-chan struct{} { return s.ep.StatusUpdated() }
-func (s openConnectSession) cancel(id string) error   { return s.ep.CancelAuthChallenge(id) }
-
-// answer fills the form the server asked for from the sign-in the app sends (see fillForm). Only a form is answered here; the
-// engine never answers a browser challenge.
-func (s openConnectSession) answer(id string, r status.ChallengeResponse) error {
-	c := s.ep.OpenConnectStatus().AuthChallenge
+// answer fills the form the server asked for from the sign-in the app sends. OpenVPN's fields have fixed names; any other form is
+// filled by its fields' kinds (see fillForm). Only a form is answered here; the engine never answers a browser challenge.
+func (s vpnSession) answer(id string, r status.ChallengeResponse) error {
+	a, ok := s.ep.(adapter.VPNAuthEndpoint)
+	if !ok {
+		return adapter.ErrNoPendingVPNAuthChallenge
+	}
+	st := s.ep.VPNStatus()
+	c := st.AuthChallenge
 	if c == nil || c.ID != id {
 		return fmt.Errorf("the challenge %q is no longer pending", id)
 	}
 	if c.Form == nil {
 		return errors.New("this challenge is not a form")
 	}
-	values, err := fillForm(c.Form.Fields, r)
-	if err != nil {
-		return err
+	var values map[string]string
+	if st.ProtocolName == C.VPNOpenVPN {
+		values = map[string]string{C.VPNFieldUsername: r.Username, C.VPNFieldPassword: r.Password, C.VPNFieldSecret: r.Secret}
+	} else {
+		var err error
+		if values, err = fillForm(c.Form.Fields, r); err != nil {
+			return err
+		}
 	}
-	return s.ep.CompleteAuthChallenge(id, adapter.OpenConnectAuthResponse{Form: &adapter.OpenConnectAuthFormResponse{Values: values}})
+	return a.CompleteAuthChallenge(id, adapter.VPNAuthResponse{Form: &adapter.VPNAuthFormResponse{Values: values}})
 }
 
 // fillForm answers a form from a sign-in: the first text field gets the user name (only in a form that also asks for a
 // password: a lone text field is as likely a one-time code), the first password field the password, a second password
 // field the one-time code (Secret); a select field takes its offered value, else the first choice. A field it can't fill is
 // an error, not a guess: a wrong answer to a login form can lock the account.
-func fillForm(fields []adapter.OpenConnectAuthFormField, r status.ChallengeResponse) (map[string]string, error) {
+func fillForm(fields []adapter.VPNAuthFormField, r status.ChallengeResponse) (map[string]string, error) {
 	values := make(map[string]string, len(fields))
 	texts, passwords := 0, 0
 	asksPassword := false
@@ -157,24 +129,28 @@ func fillForm(fields []adapter.OpenConnectAuthFormField, r status.ChallengeRespo
 // until the person types new ones. It is never a challenge to answer again.
 const refusedPrefix = "username or password refused by the server"
 
-// convertOpenConnect turns an OpenConnect endpoint's status into the tunnel's. A browser challenge is a failure with a
-// plain reason (the engine can't open a browser). A form the server asks again after an answer (its Error is set: a wrong
-// password) is a failure too, never a needs_auth challenge, so that nothing answers it with the same sign-in a second time:
-// accounts get locked that way. A form with no complaint is the first ask and is a needs_auth challenge.
-func convertOpenConnect(id string, s adapter.OpenConnectStatus) status.TunnelStatus {
+// convertSession turns a session endpoint's status into the tunnel's.
+func convertSession(id string, s adapter.VPNStatus) status.TunnelStatus {
 	st := status.TunnelStatus{ID: id, Error: refuseWording(s.Error)}
-	switch s.State {
-	case adapter.OpenConnectStateConnected:
+	if s.ProtocolName == C.VPNIKEv2 && strings.Contains(s.Error, "client authentication failed: ") {
+		st.Error = s.Error // with a cause it is the server that failed its own check (its certificate or name): a new password won't help
+	}
+	switch s.State() {
+	case adapter.VPNStateConnected:
 		st.State = status.StateConnected
-	case adapter.OpenConnectStateAuthPending:
+	case adapter.VPNStateAuthPending:
 		st.State = status.StateNeedsAuth
-	case adapter.OpenConnectStateError:
+	case adapter.VPNStateError:
 		st.State = status.StateFailed
 	default:
 		st.State = status.StateConnecting
 	}
 	if ti := s.TunnelInfo; ti != nil {
-		info := &status.TunnelInfo{Server: ti.Server, Network: ti.Transport, MTU: int(ti.MTU), Since: ti.ConnectedSince}
+		network := ti.Network
+		if network == "" {
+			network = ti.Transport
+		}
+		info := &status.TunnelInfo{Server: ti.Server, Network: network, Cipher: ti.Cipher, MTU: int(ti.MTU), Since: ti.ConnectedSince}
 		for _, p := range ti.IPv4 {
 			info.IPv4 = append(info.IPv4, p.String())
 		}
@@ -187,31 +163,64 @@ func convertOpenConnect(id string, s adapter.OpenConnectStatus) status.TunnelSta
 		st.Info = info
 	}
 	if c := s.AuthChallenge; c != nil {
-		message := strings.TrimSpace(strings.Join(nonEmpty(c.Banner, c.Message), "\n"))
-		switch {
-		case c.Browser != nil:
-			st.State, st.Error = status.StateFailed, browserUnsupported
-			st.Challenge = &status.Challenge{ID: c.ID, Kind: challengeBrowser, Message: message, URL: c.Browser.URL}
-			st.CancelChallenge = c.ID
-		case c.Form != nil && strings.TrimSpace(c.Error) != "":
-			st.State, st.Error = status.StateFailed, refusedPrefix+": "+strings.TrimSpace(c.Error)
-			st.CancelChallenge = c.ID
-		case c.Form != nil:
-			ch := &status.Challenge{ID: c.ID, Kind: "form", Message: message}
-			for _, f := range c.Form.Fields {
-				cf := status.ChallengeField{Key: f.SubmissionKey, Label: f.Label, Kind: f.Kind, Value: f.Value}
-				for _, o := range f.Options {
-					cf.Options = append(cf.Options, o.Value)
-				}
-				ch.Fields = append(ch.Fields, cf)
-			}
-			st.Challenge = ch
+		if s.ProtocolName == C.VPNOpenVPN {
+			st.Challenge = openVPNChallenge(c)
+		} else {
+			formChallenge(&st, c)
 		}
 	}
 	return st
 }
 
-// refuseWording gives the terminal "authentication failed" some servers report (Pulse, GlobalProtect) the same words as a
+// openVPNChallenge is a question of OpenVPN's: the sign-in, a one-time code, a page to open or a message.
+func openVPNChallenge(c *adapter.VPNAuthChallenge) *status.Challenge {
+	ch := &status.Challenge{ID: c.ID, Kind: "message", Username: c.Username, Message: c.Message, URL: c.OpenURL, PreviousError: c.Error, Deadline: c.Deadline}
+	if c.OpenURL != "" {
+		ch.Kind = "open-url"
+	}
+	if c.Form == nil {
+		return ch
+	}
+	ch.Kind = "secret"
+	for _, f := range c.Form.Fields {
+		switch f.SubmissionKey {
+		case C.VPNFieldUsername:
+			ch.Kind, ch.Username = "credentials", f.Value
+		case C.VPNFieldSecret:
+			ch.SecretMessage, ch.Echo = f.Label, f.Kind == C.VPNFieldKindText
+		}
+	}
+	return ch
+}
+
+// formChallenge puts a question of OpenConnect's into st. A browser challenge is a failure with a plain reason (the engine can't open a
+// browser). A form the server asks again after an answer (its Error is set: a wrong password) is a failure too, never a needs_auth
+// challenge, so that nothing answers it with the same sign-in a second time: accounts get locked that way. A form with no complaint is
+// the first ask and is a needs_auth challenge.
+func formChallenge(st *status.TunnelStatus, c *adapter.VPNAuthChallenge) {
+	message := strings.TrimSpace(strings.Join(nonEmpty(c.Banner, c.Message), "\n"))
+	switch {
+	case c.Browser != nil:
+		st.State, st.Error = status.StateFailed, browserUnsupported
+		st.Challenge = &status.Challenge{ID: c.ID, Kind: challengeBrowser, Message: message, URL: c.Browser.URL}
+		st.CancelChallenge = c.ID
+	case c.Form != nil && strings.TrimSpace(c.Error) != "":
+		st.State, st.Error = status.StateFailed, refusedPrefix+": "+strings.TrimSpace(c.Error)
+		st.CancelChallenge = c.ID
+	case c.Form != nil:
+		ch := &status.Challenge{ID: c.ID, Kind: "form", Message: message}
+		for _, f := range c.Form.Fields {
+			cf := status.ChallengeField{Key: f.SubmissionKey, Label: f.Label, Kind: f.Kind, Value: f.Value}
+			for _, o := range f.Options {
+				cf.Options = append(cf.Options, o.Value)
+			}
+			ch.Fields = append(ch.Fields, cf)
+		}
+		st.Challenge = ch
+	}
+}
+
+// refuseWording gives the terminal "authentication failed" some servers report (Pulse, GlobalProtect, SSTP, IKEv2) the same words as a
 // refused form, so the app treats both as a refused sign-in.
 func refuseWording(msg string) string {
 	if strings.Contains(strings.ToLower(msg), "authentication failed") && !strings.Contains(msg, refusedPrefix) {

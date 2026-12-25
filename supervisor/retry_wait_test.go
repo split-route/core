@@ -5,7 +5,7 @@ import (
 	"time"
 )
 
-// Second tries are spread: 3 to 6 seconds from the start of a quick failure, up to 3 after a timeout, and not all the same.
+// Second tries are spread: 1 to 2 seconds from the start of a quick failure, up to 1 after a timeout, and not all the same.
 func TestRetryWaitIsSpread(t *testing.T) {
 	seen := map[time.Duration]bool{}
 	for range 200 {
@@ -20,5 +20,15 @@ func TestRetryWaitIsSpread(t *testing.T) {
 	}
 	if len(seen) < 5 {
 		t.Errorf("waits are not spread: %d distinct", len(seen))
+	}
+}
+
+func TestTheSecondTryIsShorter(t *testing.T) {
+	for first, want := range map[time.Duration]time.Duration{
+		time.Second: time.Second, 5 * time.Second: 3 * time.Second, 10 * time.Second: 5 * time.Second,
+	} {
+		if got := retryTimeout(first); got != want {
+			t.Errorf("after a %v try: %v, want %v", first, got, want)
+		}
 	}
 }

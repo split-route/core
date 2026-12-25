@@ -16,6 +16,7 @@ import (
 
 	mDNS "github.com/miekg/dns"
 	tf "github.com/sagernet/sing-box/common/tlsfragment"
+	C "github.com/sagernet/sing-box/constant"
 
 	"github.com/split-route/core/config"
 )
@@ -88,7 +89,7 @@ func memberExchange(m map[string]any, control func(network, address string, c sy
 		if err != nil || !fragment {
 			return c, err
 		}
-		return tf.NewConn(c, ctx, true, false, 0), nil
+		return tf.NewConn(c, ctx, C.TLSFragmentSegment, 0)
 	}
 	at := func(def int) string {
 		if port == 0 {

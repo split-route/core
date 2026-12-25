@@ -186,6 +186,12 @@ func Ensure(dir, id string, action rules.Action) error {
 	return nil
 }
 
+// Everything is a rule-set that matches every connection, and Nothing one that matches none.
+var (
+	Everything = []byte(`{"version":3,"rules":[{"type":"logical","mode":"or","rules":[{"network":["tcp"]},{"network":["tcp"],"invert":true}]}]}`)
+	Nothing    = []byte(`{"version":3,"rules":[]}`)
+)
+
 // Prune removes the files of lists that are not in keep. The directory is the
 // engine's own (WorkDir/rulesets); only .json and .srs files are touched.
 func Prune(dir string, keep []string) error {
@@ -206,6 +212,9 @@ func Prune(dir string, keep []string) error {
 			continue
 		}
 		id = strings.TrimSuffix(id, ".dns")
+		if strings.HasPrefix(id, "net.") {
+			continue // the engine's own (config.NetworkSet)
+		}
 		if !slices.Contains(keep, id) {
 			if err := os.Remove(filepath.Join(dir, name)); err != nil && !errors.Is(err, fs.ErrNotExist) {
 				return err

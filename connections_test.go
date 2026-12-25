@@ -24,10 +24,10 @@ import (
 
 // Android names a package where a desktop has a program's path.
 func TestConnectionAppIsThePathOrThePackage(t *testing.T) {
-	c := newConnections(nil, nil, nil, false)
+	c := newConnections(nil, nil, nil)
 	for want, owner := range map[string]*adapter.ConnectionOwner{
-		"/usr/bin/curl":       {ProcessPath: "/usr/bin/curl"},
-		"org.example.browser": {UserId: -1, AndroidPackageNames: []string{"org.example.browser"}},
+		"/usr/bin/curl":       {ProcessPaths: []string{"/usr/bin/curl"}},
+		"org.example.browser": {UserId: -1, PackageNames: []string{"org.example.browser"}},
 		"":                    nil,
 	} {
 		m := &trafficcontrol.TrackerMetadata{Metadata: adapter.InboundContext{ProcessInfo: owner}, Upload: new(atomic.Int64), Download: new(atomic.Int64)}
@@ -102,5 +102,20 @@ func TestConnections(t *testing.T) {
 	}
 	if later, _ := e.Connections(closed[0].Closed.Add(time.Millisecond)); len(later) != 0 {
 		t.Errorf("closed before the time asked for, listed anyway: %+v", later)
+	}
+
+	// One that has come and gone before anyone asks for the list has its program too: it was looked for as the connection opened.
+	client.Transport.(*http.Transport).DisableKeepAlives = true
+	if resp, err = client.Get("http://localhost:" + web + "/"); err != nil {
+		t.Fatal(err)
+	}
+	_, _ = io.Copy(io.Discard, resp.Body)
+	resp.Body.Close()
+	waitFor(t, "the short connection to close", func() bool { return len(e.flows.ClosedConnections()) == 2 })
+	cs, _ = e.Connections(time.Time{})
+	for _, x := range cs {
+		if x.Closed.IsZero() || x.App != got.App {
+			t.Errorf("a short connection = %+v, want app %q", x, got.App)
+		}
 	}
 }

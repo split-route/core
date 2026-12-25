@@ -45,7 +45,7 @@ func matcher(t *testing.T, data []byte) func(adapter.InboundContext) bool {
 func conn(host string, port uint16, network, exe string) adapter.InboundContext {
 	m := adapter.InboundContext{Network: network, Destination: M.ParseSocksaddrHostPort(host, port), Domain: host}
 	if exe != "" {
-		m.ProcessInfo = &adapter.ConnectionOwner{ProcessPath: exe}
+		m.ProcessInfo = &adapter.ConnectionOwner{ProcessPaths: []string{exe}}
 	}
 	return m
 }
@@ -151,23 +151,20 @@ func TestRuleSetFilesForABinaryList(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	files, programs, ips, err := RuleSetFiles("l-1", rules.Direct, data)
-	if err != nil || !programs || ips || !bytes.Equal(files["l-1.srs"], data) {
-		t.Fatalf("direct: programs=%v err=%v files=%v", programs, err, files)
+	files, ips, err := RuleSetFiles("l-1", rules.Direct, data)
+	if err != nil || ips || !bytes.Equal(files["l-1.srs"], data) {
+		t.Fatalf("direct: err=%v files=%v", err, files)
 	}
 	twin := string(files["l-1.dns.json"])
 	if !strings.Contains(twin, `"domain_suffix":["example.com"]`) || strings.Contains(twin, "port") || strings.Contains(twin, "process") {
 		t.Errorf("the names-only twin = %s", twin)
 	}
-	if files, _, _, _ := RuleSetFiles("l-1", rules.Block, data); len(files) != 1 {
+	if files, _, _ := RuleSetFiles("l-1", rules.Block, data); len(files) != 1 {
 		t.Errorf("a blocking list has a names-only twin: %v", files)
 	}
 	plain, err := CompileRules(config.RuleSpec{Domain: []string{"example.org"}})
 	if err != nil {
 		t.Fatal(err)
-	}
-	if _, programs, _, _ := RuleSetFiles("l-2", rules.Direct, plain); programs {
-		t.Error("programs set for a list that names none")
 	}
 	byIP, err := CompileRules(config.RuleSpec{IPCIDR: []string{"203.0.113.0/24"}})
 	if err != nil {
@@ -178,7 +175,7 @@ func TestRuleSetFilesForABinaryList(t *testing.T) {
 		t.Fatal(err)
 	}
 	for name, d := range map[string][]byte{"a rule": byIP, "a rule-set in a rule": nested} {
-		if _, _, ips, err := RuleSetFiles("l-3", rules.Direct, d); err != nil || !ips {
+		if _, ips, err := RuleSetFiles("l-3", rules.Direct, d); err != nil || !ips {
 			t.Errorf("%s: ips=%v err=%v", name, ips, err)
 		}
 	}

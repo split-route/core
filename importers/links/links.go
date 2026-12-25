@@ -76,11 +76,11 @@ func Parse(text []byte) (Result, error) {
 	if !anyLink(lines) {
 		raw, ok := decodeBase64(s)
 		if !ok {
-			return Result{}, errors.New("not a list of share links (vless://, vmess://, trojan://, ss://, hysteria2://, tuic://, anytls://)")
+			return Result{}, errors.New("not a list of share links (vless://, vmess://, trojan://, ss://, hysteria2://, tuic://, anytls://, naive+https://)")
 		}
 		lines = splitLines(string(raw))
 		if !anyLink(lines) {
-			return Result{}, errors.New("not a list of share links (vless://, vmess://, trojan://, ss://, hysteria2://, tuic://, anytls://)")
+			return Result{}, errors.New("not a list of share links (vless://, vmess://, trojan://, ss://, hysteria2://, tuic://, anytls://, naive+https://)")
 		}
 	}
 	var res Result
@@ -191,6 +191,8 @@ func ParseLink(line string) (Node, error) {
 		return parseTUIC(line)
 	case "anytls":
 		return parseAnyTLS(line)
+	case "naive+https", "naive+quic":
+		return parseNaive(line)
 	}
 	return Node{}, fmt.Errorf("%s:// links aren't supported", scheme)
 }
@@ -724,4 +726,50 @@ func parseAnyTLS(line string) (Node, error) {
 		return Node{}, err
 	}
 	return node(name, "anytls", ep, outbound("anytls", ep, map[string]any{"password": u.User.Username()}, tls, nil), insecure), nil
+}
+
+// parseNaive reads naive+https:// and naive+quic:// (the port is 443 when none is given). Its TLS is Chrome's own: nothing to set.
+func parseNaive(line string) (Node, error) {
+	u, err := url.Parse(line)
+	if err != nil {
+		return Node{}, errors.New("malformed link")
+	}
+	port := u.Port()
+	if port == "" {
+		port = "443"
+	}
+	ep, err := hostPort(u.Hostname(), port)
+	if err != nil {
+		return Node{}, err
+	}
+	fields := map[string]any{}
+	if u.User != nil {
+		fields["username"] = u.User.Username()
+		if pw, ok := u.User.Password(); ok {
+			fields["password"] = pw
+		}
+	}
+	if strings.EqualFold(u.Scheme, "naive+quic") {
+		fields["quic"] = true
+	}
+	tls := map[string]any{"enabled": true}
+	if sni := u.Query().Get("sni"); sni != "" {
+		tls["server_name"] = sni
+	}
+	if h := u.Query().Get("extra-headers"); h != "" {
+		headers := map[string]any{}
+		for _, l := range strings.Split(strings.ReplaceAll(h, "\r", ""), "\n") {
+			k, v, ok := strings.Cut(l, ":")
+			if !ok || strings.TrimSpace(k) == "" {
+				return Node{}, errors.New("the link's extra headers aren't valid")
+			}
+			headers[strings.TrimSpace(k)] = strings.TrimSpace(v)
+		}
+		fields["extra_headers"] = headers
+	}
+	name := strings.TrimSpace(u.Fragment)
+	if name == "" {
+		name = ep.host
+	}
+	return node(name, "naive", ep, outbound("naive", ep, fields, tls, nil), false), nil
 }

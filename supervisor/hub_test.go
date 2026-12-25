@@ -180,7 +180,7 @@ func TestTurningTheVPNOffEndsRunningTests(t *testing.T) {
 	}
 }
 
-// A test with no answer is made once more, with the same time: a slow first handshake is not a dead server.
+// A test with no answer is made once more: a slow first handshake is not a dead server.
 func TestATestWithNoAnswerIsTriedOnceMore(t *testing.T) {
 	a, f := testApp(t)
 	s := api.Snapshot{VPN: true, Selected: "t1", Tunnels: []api.TunnelSpec{proxy("t1", "Alpha"), proxy("t2", "Beta")}, LoadAll: true}
@@ -207,7 +207,7 @@ func TestATestWithNoAnswerIsTriedOnceMore(t *testing.T) {
 		t.Errorf("tries: t1 %d, t2 %d, want 2 each", n1, n2)
 	}
 	if d := time.Since(start); d > testRetryGap+testRetryJitter+1500*time.Millisecond {
-		t.Errorf("the run took %v: with a 1 s deadline and a 3 to 6 s gap a dead server takes at most about 7 s", d)
+		t.Errorf("the run took %v: with 1 s tries and up to 2 s between them a dead server takes at most about 4 s", d)
 	}
 }
 

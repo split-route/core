@@ -4,6 +4,7 @@ package mobile
 
 import (
 	"net/netip"
+	"slices"
 	"strings"
 	"sync"
 )
@@ -35,13 +36,21 @@ var lanV6 = []netip.Prefix{
 }
 
 // holeRoutes are the routes of the hole: all of IPv4 and IPv6 or, with lan, everything but the local networks, as the fewest prefixes
-// that cover the rest. IPv6 is not cut to the global unicast range: an IPv6-only mobile network reaches IPv4 hosts through NAT64
+// that cover the rest. exclude (the networks the tun leaves out) stay reachable too. IPv6 is not cut to the global unicast range: an IPv6-only mobile network reaches IPv4 hosts through NAT64
 // (64:ff9b::/96), which lies outside 2000::/3 and would leak.
-func holeRoutes(lan bool) (v4, v6 []netip.Prefix) {
-	if !lan {
-		return []netip.Prefix{netip.MustParsePrefix("0.0.0.0/0")}, []netip.Prefix{netip.MustParsePrefix("::/0")}
+func holeRoutes(lan bool, exclude []netip.Prefix) (v4, v6 []netip.Prefix) {
+	var out4, out6 []netip.Prefix
+	if lan {
+		out4, out6 = slices.Clone(lanV4), slices.Clone(lanV6)
 	}
-	return complement(netip.MustParsePrefix("0.0.0.0/0"), lanV4), complement(netip.MustParsePrefix("::/0"), lanV6)
+	for _, p := range exclude {
+		if p.Addr().Is4() {
+			out4 = append(out4, p)
+		} else {
+			out6 = append(out6, p)
+		}
+	}
+	return complement(netip.MustParsePrefix("0.0.0.0/0"), out4), complement(netip.MustParsePrefix("::/0"), out6)
 }
 
 // complement returns the fewest prefixes that cover whole except the excluded ones.
@@ -100,10 +109,10 @@ func newKillSwitch(p Platform) *killSwitch { return &killSwitch{p: p} }
 
 // Set arms the hole (the phone's VpnService holds it from now on) or releases it. An error stops the apply, so the VPN never comes
 // up believing it is protected. Turning it off always succeeds as far as the supervisor is concerned.
-func (k *killSwitch) Set(on, lan bool) error {
+func (k *killSwitch) Set(on, lan bool, exclude []netip.Prefix) error {
 	k.mu.Lock()
 	defer k.mu.Unlock()
-	v4, v6 := holeRoutes(lan)
+	v4, v6 := holeRoutes(lan, exclude)
 	if !on {
 		v4, v6 = nil, nil
 	}
@@ -120,7 +129,7 @@ func (k *killSwitch) Set(on, lan bool) error {
 }
 
 // Restore does nothing: a hole does not outlive its process, so there is nothing recorded to bring back.
-func (k *killSwitch) Restore() {}
+func (k *killSwitch) Restore() bool { return false }
 
 func (k *killSwitch) Status() (bool, string) {
 	k.mu.Lock()

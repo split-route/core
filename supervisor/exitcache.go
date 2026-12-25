@@ -60,6 +60,13 @@ func (c *exitCtl) note(tunnel string, e api.ExitIP) {
 	c.fails, c.dueAt = 0, c.now().Add(exitRefresh)
 }
 
+// forget drops the answer, and one being looked up now: WARP was put in the route, or taken out, and the address is another one.
+func (c *exitCtl) forget() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.tunnel, c.res = "", nil
+}
+
 // tick looks the address up when one is due. One goroutine calls it, so lookups never overlap.
 func (c *exitCtl) tick() {
 	c.mu.Lock()

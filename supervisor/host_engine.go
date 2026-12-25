@@ -190,6 +190,7 @@ func (h *host) close() {
 	if h.timer != nil {
 		h.timer.Stop()
 	}
+	h.endScanLocked()
 	h.discardLocked()
 }
 
@@ -198,24 +199,28 @@ const (
 	// An OpenVPN endpoint resolves a hostname with the engine's own DNS, which goes through the selected tunnel: a test
 	// by name would depend on which tunnel is selected. An address needs no lookup.
 	testURLOpenVPN = "http://1.1.1.1/generate_204"
-	// hostTestTimeout is one try's limit when the caller gives none. Above sing-box's 5s connect timeout, so a name whose first address
-	// is blocked can still be reached on the next one.
-	hostTestTimeout = 10 * time.Second
+	// hostTestTimeout is the first try's limit when the caller gives none: a lost first packet is sent again twice by then.
+	hostTestTimeout = 5 * time.Second
 	testParallelism = 10
 	// testRetryGap is the least time from the start of a failed test to the start of its second try (a timeout has used more
 	// already), and testRetryJitter the most added to it at random: tests that failed together (a burst of handshakes to one CDN
 	// address reset at once) try again spread out, not as a second burst.
-	testRetryGap    = 3 * time.Second
-	testRetryJitter = 3 * time.Second
+	testRetryGap    = time.Second
+	testRetryJitter = time.Second
+	// testRetryMin is the least time a second try gets (less only when the first had less).
+	testRetryMin = 3 * time.Second
 )
 
-// retryable is whether a failed test is worth one more try (see testCtx).
+// retryTimeout is the second try's limit: half of the first one's, but no less than testRetryMin.
+func retryTimeout(first time.Duration) time.Duration { return min(first, max(testRetryMin, first/2)) }
+
 // retryWait is how long a test that failed after took waits before its second try: up to testRetryGap from its start, plus a
 // random part of testRetryJitter.
 func retryWait(took time.Duration) time.Duration {
 	return max(testRetryGap-took, 0) + rand.N(testRetryJitter)
 }
 
+// retryable is whether a failed test is worth one more try (see testCtx).
 func retryable(err error) bool {
 	m := strings.ToLower(err.Error())
 	for _, no := range []string{"refused by the server", "not loaded", "isn't running", "is not loaded"} {

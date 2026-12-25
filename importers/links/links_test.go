@@ -443,6 +443,23 @@ func TestSingBoxOpenConnectEndpoint(t *testing.T) {
 	}
 }
 
+func TestSingBoxSSTPAndIKEv2Endpoints(t *testing.T) {
+	r, err := Parse([]byte(`{"endpoints":[
+	  {"type":"sstp-client","tag":"Office","server":"vpn.example.com","system":true,"domain_resolver":"x","tls":{"enabled":true}},
+	  {"type":"ikev2-client","server":"ike.example.com","transport":"udp_encapsulation","remote_id":"ike.example.com"},
+	  {"type":"ikev2-client","server":"ike.example.com","username":"u"},
+	  {"type":"sstp-client","tls":{"enabled":true}}]}`))
+	if err != nil || len(r.Nodes) != 2 || len(r.Skipped) != 2 {
+		t.Fatalf("parse: %v %+v", err, r)
+	}
+	if n := r.Nodes[0]; n.Protocol != "sstp" || n.Name != "Office" || n.Server != "vpn.example.com:443" || n.Options["tag"] != nil || n.Options["system"] != nil {
+		t.Errorf("sstp = %+v", n)
+	}
+	if n := r.Nodes[1]; n.Protocol != "ikev2" || n.Name != "ike.example.com" || n.Server != "ike.example.com:4500" {
+		t.Errorf("ikev2 = %+v", n)
+	}
+}
+
 func TestSingBoxShadowTLSBecomesAServersOption(t *testing.T) {
 	cfg := `{"outbounds":[
 	  {"type":"shadowsocks","tag":"ss","method":"aes-128-gcm","password":"p","udp_over_tcp":true,"detour":"stls"},

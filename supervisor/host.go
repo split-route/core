@@ -41,7 +41,6 @@ type hostList struct {
 	ID, Name string
 	Action   rules.Action
 	Tunnel   string
-	Programs bool               // the list names applications or processes: the engine must look up which program owns a connection
 	IPs      bool               // the list holds addresses (config.List.IPs)
 	Binary   bool               // the list is a binary rule-set, not entries
 	Match    *config.RouteMatch // the route rule's own conditions (sniffed protocol, client, IP version); nil for most lists
@@ -93,7 +92,7 @@ type view struct {
 type host struct {
 	newEngine   engineFactory
 	tested      func(id string) // told when a server answered a test (a lookup of its exit is queued); set at New
-	poolFail    func(id string) // told when a connection fails through a member of the auto select pool; set before the engine starts
+	dialFail    func(id string) // told when a connection fails through the default tunnel or a member of the auto select pool; set before the engine starts
 	workDir     string
 	settle      time.Duration
 	testTimeout time.Duration
@@ -102,39 +101,39 @@ type host struct {
 	testStop   context.Context
 	testCancel context.CancelFunc
 	inbound    config.Inbound // zero: the tun; a test runs the proxy (a tun needs root)
-	proxy      config.Inbound // the snapshot's local proxy: Mode "proxy" when it asked for one, else zero
+	proxy      config.Inbound // the snapshot's local proxy: Mode "proxy" in the tun's place, "tun" beside it, zero for none
+	proxyErr   string         // why the proxy beside the tun could not listen: the engine runs without it until its settings change or the VPN is turned on again
 	sysDNS     SystemDNS      // nil: the system's resolvers are left alone
 
 	mu        sync.Mutex
 	vpnOn     bool
-	selected  string            // the core ID of the default tunnel; "" for none
-	pool      *config.Pool      // auto select's per-connection set sharing the default route; nil for none
-	blockQUIC bool              // refuse QUIC no list matched
-	blockSTUN bool              // refuse STUN
-	blockIPv6 bool              // refuse IPv6
-	exclude   []string          // Android applications the tun leaves out (config.Config.ExcludeApps)
-	ordered   bool              // lists apply in their order and route the LAN (config.Config.Ordered)
-	stats     bool              // count the bytes the engine carries (config.Config.Stats); a tracker is only attached as the engine starts
-	vpnSince  time.Time         // when the VPN switch was turned on; zero while it is off
-	tlsPrint  string            // config.Config.TLSFingerprint
-	tlsFrag   bool              // config.Config.TLSFragment
-	tlsRecord bool              // config.Config.TLSRecordFragment
-	dnsType   string            // config.DNS.Type: how the tunnels' resolver is asked
-	dnsServer string            // config.DNS.Remote
-	dnsPort   uint16            // config.DNS.Port
-	dnsPath   string            // config.DNS.Path
-	dnsMore   []config.Resolver // config.DNS.Fallback
-	dnsDirect []config.Resolver // config.DNS.Direct
-	fakeIP    bool              // config.DNS.FakeIP; a change restarts the engine
-	fakeRange string            // config.DNS.FakeIPRange
-	tunStack  string            // config.Inbound.Stack (tun mode)
-	tunMTU    int               // config.Inbound.MTU (tun mode)
-	final     api.FinalSpec     // where traffic no list matches goes; the tunnel is named, like a list's
-	wanted    []*wantedTunnel   // the tunnels the engine loads
+	selected  string          // the core ID of the default tunnel; "" for none
+	pool      *config.Pool    // auto select's per-connection set sharing the default route; nil for none
+	blockQUIC bool            // refuse QUIC no list matched
+	blockSTUN bool            // refuse STUN
+	blockIPv6 bool            // refuse IPv6
+	exclude   []string        // Android applications the tun leaves out (config.Config.ExcludeApps)
+	ordered   bool            // lists apply in their order and route the LAN (config.Config.Ordered)
+	stats     bool            // count the bytes the engine carries (config.Config.Stats); a tracker is only attached as the engine starts
+	stopFirst bool            // the VPN went off since the engine was last applied: on again right after is a new connection, not a reload
+	vpnSince  time.Time       // when the VPN switch was turned on; zero while it is off
+	tlsPrint  string          // config.Config.TLSFingerprint
+	tlsFrag   bool            // config.Config.TLSFragment
+	tlsRecord bool            // config.Config.TLSRecordFragment
+	dns       config.DNS      // the resolvers and how names are answered (config.Config.DNS)
+	tunStack  string          // config.Inbound.Stack (tun mode)
+	tunMTU    int             // config.Inbound.MTU (tun mode)
+	tunExcl   []string        // config.Config.TunExclude
+	udpNAT    config.UDPNAT   // config.Config.UDPNAT
+	warp      *config.Warp    // config.Config.Warp
+	warpID    string          // the tunnel that is WARP itself, if any
+	final     api.FinalSpec   // where traffic no list matches goes; the tunnel is named, like a list's
+	wanted    []*wantedTunnel // the tunnels the engine loads
 	waiting   map[string]string
 	views     map[string]*view
 	lists     []hostList
 	eng       Engine
+	scan      *warpScan // a search for a WARP address that runs (warpscan.go)
 	timer     *time.Timer
 	logs      []string
 	warns     []string
@@ -174,12 +173,13 @@ func (h *host) setVPN(on bool) {
 	if h.vpnOn == on {
 		return
 	}
-	h.vpnOn = on
+	h.vpnOn, h.proxyErr = on, ""
 	h.vpnSince = time.Time{}
 	if on {
 		h.vpnSince = time.Now()
 	}
 	if !on {
+		h.stopFirst = true
 		h.testCancel()
 		h.testStop, h.testCancel = context.WithCancel(context.Background())
 		for _, w := range h.wanted {
@@ -203,15 +203,14 @@ func (h *host) engineUp() bool {
 	return h.eng != nil
 }
 
-// setDNS chooses the resolver the tunnels use; a change is swapped in the running engine (a restart only when the engine is down).
-func (h *host) setDNS(typ, server string, port uint16, path string, fakeIP bool, fakeRange string, more, direct []config.Resolver) {
+// setDNS chooses how names are resolved; a change of only the resolvers is swapped in the running engine, any other restarts it.
+func (h *host) setDNS(d config.DNS) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if h.dnsType == typ && h.dnsServer == server && h.dnsPort == port && h.dnsPath == path && h.fakeIP == fakeIP && h.fakeRange == fakeRange &&
-		slices.Equal(h.dnsMore, more) && slices.Equal(h.dnsDirect, direct) {
+	if reflect.DeepEqual(h.dns, d) {
 		return
 	}
-	h.dnsType, h.dnsServer, h.dnsPort, h.dnsPath, h.fakeIP, h.fakeRange, h.dnsMore, h.dnsDirect = typ, server, port, path, fakeIP, fakeRange, more, direct
+	h.dns = d
 	h.scheduleLocked()
 }
 
@@ -230,13 +229,17 @@ func (h *host) syncSystemDNSLocked() {
 	}
 }
 
-// setProxy makes the engine listen as a local proxy instead of opening the tun (nil: the tun); a change restarts the engine.
+// setProxy makes the engine listen as a local proxy instead of opening the tun, or beside it (nil: the tun alone); a change restarts the
+// engine.
 func (h *host) setProxy(p *api.ProxySpec) {
 	var in config.Inbound
 	if p != nil {
-		in = config.Inbound{Mode: "proxy", Listen: "127.0.0.1", Port: p.Port, User: p.User, Pass: p.Pass}
+		in = config.Inbound{Mode: "proxy", Listen: "127.0.0.1", Port: p.Port, HTTPPort: p.HTTPPort, User: p.User, Pass: p.Pass}
 		if p.LAN {
 			in.Listen = "0.0.0.0"
+		}
+		if p.Tun {
+			in.Mode = "tun"
 		}
 	}
 	h.mu.Lock()
@@ -244,26 +247,33 @@ func (h *host) setProxy(p *api.ProxySpec) {
 	if h.proxy == in {
 		return
 	}
-	h.proxy = in
+	h.proxy, h.proxyErr = in, ""
 	h.scheduleLocked()
 }
 
 // inboundLocked is how traffic enters: the snapshot's local proxy when it asked for one, else what the host was built with.
 func (h *host) inboundLocked() config.Inbound {
-	if h.proxy.Mode == "proxy" {
+	if h.proxy.Mode == "proxy" || (h.proxy.Mode == "tun" && h.proxyErr == "") {
 		return h.proxy
 	}
 	return h.inbound
 }
 
-// setTun chooses how the tun carries packets; a change restarts the engine.
-func (h *host) setTun(stack string, mtu int) {
+// proxyError is why the proxy beside the tun is not running, or "".
+func (h *host) proxyError() string {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if h.tunStack == stack && h.tunMTU == mtu {
+	return h.proxyErr
+}
+
+// setTun chooses how the tun carries packets; a change restarts the engine.
+func (h *host) setTun(stack string, mtu int, exclude []string, nat config.UDPNAT) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.tunStack == stack && h.tunMTU == mtu && slices.Equal(h.tunExcl, exclude) && h.udpNAT == nat {
 		return
 	}
-	h.tunStack, h.tunMTU = stack, mtu
+	h.tunStack, h.tunMTU, h.tunExcl, h.udpNAT = stack, mtu, slices.Clone(exclude), nat
 	h.scheduleLocked()
 }
 
@@ -374,6 +384,36 @@ func (h *host) setTLSFragment(fragment, record bool) {
 	}
 	h.tlsFrag, h.tlsRecord = fragment, record
 	h.scheduleLocked()
+}
+
+// setWarp puts Cloudflare WARP after or before the servers, or (nil) takes it out, and reports whether that changed anything; a change
+// restarts the engine.
+func (h *host) setWarp(w *config.Warp) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if reflect.DeepEqual(h.warp, w) {
+		return false
+	}
+	h.warp = w
+	h.scheduleLocked()
+	return true
+}
+
+// setWarpID says which tunnel is WARP itself ("" for none).
+func (h *host) setWarpID(id string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.warpID = id
+}
+
+// warpWanted is the WARP the running VPN has, nil for none.
+func (h *host) warpWanted() *config.Warp {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if !h.vpnOn {
+		return nil
+	}
+	return h.warp
 }
 
 // setFinal chooses where traffic no list matches goes; a change restarts the engine.

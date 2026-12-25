@@ -72,66 +72,59 @@ func (h *host) testCtx(parent context.Context, ids []string, o api.TestOptions, 
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			select {
-			case sem <- struct{}{}:
-				defer func() { <-sem }()
-			case <-parent.Done():
-				return
-			}
-			ctx, cancel := context.WithTimeout(parent, timeout)
-			defer cancel()
-			// An engine whose dial ignores its deadline (a native library may) must not hold the run for good: after the
-			// longest a first try and its wait can take, the second try's timeout and two seconds, the test counts as failed and the
-			// run goes on (the stray call ends when the engine lets go).
-			type answer struct {
-				d    time.Duration
-				err  error
-				used context.Context // the context of the try that gave the answer: a failure is called a timeout by its own deadline
-				done func()          // ends that context, once the answer is read
-			}
-			got := make(chan answer, 1)
-			go func() {
-				began := time.Now()
-				used, done := ctx, func() {}
-				d, err := eng.Test(ctx, id, link)
-				// One more try for any failure: a reset on the way (a CDN edge refusing a burst, a middlebox), a slow or lost first
-				// handshake, a refused upgrade that the next one is not. Each try has its deadline, and the second starts 3 to 6 seconds
-				// after the first did, or up to 3 after a timeout (retryWait), so a short bad moment can pass. What can't
-				// change on a second try is not repeated: a refused sign-in (retrying bad credentials locks accounts), a tunnel that is
-				// not loaded, an engine that is not running.
-				if err != nil && parent.Err() == nil && retryable(err) {
-					if wait := retryWait(time.Since(began)); wait > 0 {
-						select {
-						case <-time.After(wait):
-						case <-parent.Done():
-						}
-					}
-					if parent.Err() == nil {
-						ctx2, cancel2 := context.WithTimeout(parent, timeout)
-						used, done = ctx2, cancel2
-						d, err = eng.Test(ctx2, id, link)
-					}
+			// try is one test of the server in one of the run's slots; ok is false when the run ended first.
+			try := func(limit time.Duration) (r api.TestResult, again, ok bool) {
+				select {
+				case sem <- struct{}{}:
+					defer func() { <-sem }()
+				case <-parent.Done():
+					return r, false, false
 				}
-				got <- answer{d, err, used, done}
-			}()
-			var d time.Duration
-			var err error
-			used := ctx
-			select {
-			case r := <-got:
-				d, err, used = r.d, r.err, r.used
-				defer r.done()
-			case <-time.After(max(timeout, testRetryGap) + testRetryJitter + timeout + 2*time.Second):
-				err = context.DeadlineExceeded
-			case <-parent.Done():
-				return
+				ctx, cancel := context.WithTimeout(parent, limit)
+				defer cancel()
+				type answer struct {
+					d   time.Duration
+					err error
+				}
+				got := make(chan answer, 1)
+				go func() {
+					d, err := eng.Test(ctx, id, link)
+					got <- answer{d, err}
+				}()
+				var a answer
+				select {
+				case a = <-got:
+				case <-time.After(limit + 2*time.Second):
+					// An engine whose dial ignores its deadline (a native library may) must not hold the run for good: the stray call
+					// ends when the engine lets go.
+					a.err = context.DeadlineExceeded
+				case <-parent.Done():
+					return r, false, false
+				}
+				if parent.Err() != nil {
+					return r, false, false
+				}
+				if a.err != nil {
+					return testFailure(ctx, a.err), retryable(a.err), true
+				}
+				return api.TestResult{MS: int(a.d.Milliseconds())}, false, true
 			}
-			if parent.Err() != nil {
-				return
+			began := time.Now()
+			r, again, ok := try(timeout)
+			// One more, shorter try for any failure: a reset on the way (a CDN edge refusing a burst, a middlebox), a slow or lost first
+			// handshake, a refused upgrade that the next one is not. The slot is free while it waits, so servers that don't answer hold
+			// up the others as little as possible. What can't change on a second try is not repeated: a refused sign-in (retrying bad
+			// credentials locks accounts), a tunnel that is not loaded, an engine that is not running.
+			if ok && again {
+				select {
+				case <-time.After(retryWait(time.Since(began))):
+				case <-parent.Done():
+					return
+				}
+				r, _, ok = try(retryTimeout(timeout))
 			}
-			r := api.TestResult{MS: int(d.Milliseconds())}
-			if err != nil {
-				r = testFailure(used, err)
+			if !ok {
+				return
 			}
 			mu.Lock()
 			out[id] = r

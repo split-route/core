@@ -13,6 +13,8 @@ import (
 
 	"github.com/split-route/core/config"
 	"github.com/split-route/core/rules"
+	"github.com/split-route/core/speedtest"
+	"github.com/split-route/core/warp"
 )
 
 // State is a tunnel's state as the app shows it.
@@ -37,6 +39,17 @@ const ProtocolOpenVPN = "openvpn"
 // ProtocolOpenConnect is a login session like OpenVPN whose tunnel is options (the server, the flavor): the sign-in is
 // Username and Password in the spec, used and dropped, never part of the options.
 const ProtocolOpenConnect = "openconnect"
+
+// ProtocolSSTP and ProtocolIKEv2 take their sign-in the way OpenConnect does.
+const (
+	ProtocolSSTP  = "sstp"
+	ProtocolIKEv2 = "ikev2"
+)
+
+// SignInBeside is whether the protocol's tunnel is options with the sign-in sent beside them (Username and Password).
+func SignInBeside(protocol string) bool {
+	return protocol == ProtocolOpenConnect || protocol == ProtocolSSTP || protocol == ProtocolIKEv2
+}
 
 // Credentials are kept in the daemon's memory only, while a tunnel is wanted.
 type Credentials struct {
@@ -95,11 +108,15 @@ type Snapshot struct {
 	DNS *DNSSpec `json:"dns,omitempty"`
 	Tun *TunSpec `json:"tun,omitempty"`
 	// Proxy runs a local SOCKS and HTTP proxy in place of the tun. API rev 29: a service older than that ignores it and runs the tun.
-	Proxy         *ProxySpec   `json:"proxy,omitempty"`
-	KillSwitch    bool         `json:"kill_switch,omitempty"`
-	KillSwitchLAN bool         `json:"kill_switch_lan,omitempty"`
-	Tunnels       []TunnelSpec `json:"tunnels"`
-	Lists         []ListSpec   `json:"lists"`
+	Proxy *ProxySpec `json:"proxy,omitempty"`
+	// Warp puts Cloudflare WARP after or before the servers. API rev 48: an older service ignores it.
+	Warp          *WarpSpec `json:"warp,omitempty"`
+	KillSwitch    bool      `json:"kill_switch,omitempty"`
+	KillSwitchLAN bool      `json:"kill_switch_lan,omitempty"`
+	// KillSwitchAlways keeps the kill switch's block while the VPN is switched off too. API rev 48: an older service lifts it then.
+	KillSwitchAlways bool         `json:"kill_switch_always,omitempty"`
+	Tunnels          []TunnelSpec `json:"tunnels"`
+	Lists            []ListSpec   `json:"lists"`
 	// Ordered applies Lists in their order, the first that matches deciding, and keeps no rule of its own for the local network: a
 	// list sends it where the person wants (config.Config.Ordered). Unset: block lists, then direct, then tunnel ones, after the LAN
 	// kept direct. API rev 38.
@@ -107,6 +124,20 @@ type Snapshot struct {
 	// ExcludeApps are Android applications (package names) the VPN leaves out: their traffic never enters the tun. Other systems
 	// ignore it. API rev 39.
 	ExcludeApps []string `json:"exclude_apps,omitempty"`
+}
+
+// WarpSpec is the WARP connection: how it is used, and an account's keys (warp.Keys).
+type WarpSpec struct {
+	warp.Settings
+	Keys []byte `json:"keys"`
+}
+
+// Config is w as the engine takes it; nil for nil.
+func (w *WarpSpec) Config() (*config.Warp, error) {
+	if w == nil {
+		return nil, nil
+	}
+	return w.Settings.Config(w.Keys)
 }
 
 // FinalSpec is the route of everything no list matches. Tunnel is a tunnel's name (case-insensitive), like a list's.
@@ -169,6 +200,25 @@ type DNSSpec struct {
 	// API rev 37: an older service has one resolver for the tunnels and uses the system resolver for direct names.
 	Fallback []DNSResolver `json:"fallback,omitempty"`
 	Direct   []DNSResolver `json:"direct,omitempty"`
+	// Hosts, MDNS, NoCache, CacheSize and Stale are config.DNS's. API rev 47: an older service ignores them.
+	Hosts     []config.Host `json:"hosts,omitempty"`
+	MDNS      bool          `json:"mdns,omitempty"`
+	NoCache   bool          `json:"no_cache,omitempty"`
+	CacheSize int           `json:"cache_size,omitempty"`
+	Stale     bool          `json:"stale,omitempty"`
+}
+
+// Config is d as the engine's settings.
+func (d DNSSpec) Config() config.DNS {
+	c := config.DNS{Type: d.Type, Remote: d.Server, Port: uint16(d.Port), Path: d.Path, FakeIP: d.FakeIP, FakeIPRange: d.FakeIPRange,
+		Hosts: d.Hosts, MDNS: d.MDNS, NoCache: d.NoCache, CacheSize: d.CacheSize, Stale: d.Stale}
+	for _, r := range d.Fallback {
+		c.Fallback = append(c.Fallback, r.Config())
+	}
+	for _, r := range d.Direct {
+		c.Direct = append(c.Direct, r.Config())
+	}
+	return c
 }
 
 // TunSpec is how the tun carries packets: Stack "gvisor" or "mixed" ("" is the system stack, the default) and an MTU of 0
@@ -176,16 +226,23 @@ type DNSSpec struct {
 type TunSpec struct {
 	Stack string `json:"stack,omitempty"`
 	MTU   int    `json:"mtu,omitempty"`
+	// Exclude are networks the tun leaves out (config.ValidTunExclude): their traffic goes out directly, unseen by the lists, and the
+	// kill switch lets it pass.
+	Exclude []string `json:"exclude,omitempty"`
+	// How UDP flows are kept. API rev 47: an older service keeps them the default way.
+	config.UDPNAT
 }
 
-// ProxySpec is the local proxy that replaces the tun: Port 1 to 65535; LAN listens on every address instead of the loopback one
-// (it needs User and Pass, so the network is never offered an open proxy). User and Pass go together (a loopback proxy may have
-// none). They travel in requests: never log or put them in an error.
+// ProxySpec is the local proxy that replaces the tun, or with Tun runs beside it: Port 1024 to 65535; LAN listens on every address instead
+// of the loopback one. User and Pass go together, or are both empty: a LAN proxy with no login serves private addresses only. They travel in requests: never log or put them in an error.
 type ProxySpec struct {
-	Port int    `json:"port"`
-	LAN  bool   `json:"lan,omitempty"`
-	User string `json:"user,omitempty"`
-	Pass string `json:"pass,omitempty"`
+	Port int `json:"port"` // SOCKS and HTTP
+	// HTTPPort serves HTTP alone as well, on a port of its own; 0 is none. API rev 48: an older service ignores it.
+	HTTPPort int    `json:"http_port,omitempty"`
+	LAN      bool   `json:"lan,omitempty"`
+	Tun      bool   `json:"tun,omitempty"`
+	User     string `json:"user,omitempty"`
+	Pass     string `json:"pass,omitempty"`
 }
 
 // MaxProxyCredential is the longest user name or password of the local proxy, in bytes.
@@ -213,6 +270,8 @@ type TunnelSpec struct {
 	// NoServerDNS makes an OpenVPN tunnel ignore the DNS resolvers its server pushes and use the snapshot's dns setting instead (still
 	// inside the tunnel). The default asks the pushed ones while there are any. API rev 26: an older service always uses the dns setting.
 	NoServerDNS bool `json:"no_server_dns,omitempty"`
+	// Warp: the server is Cloudflare WARP itself, whose Protocol and Options were made from an account's keys. API rev 48.
+	Warp bool `json:"warp,omitempty"`
 }
 
 // List formats: how a ListSpec carries its entries.
@@ -258,8 +317,8 @@ func (s Snapshot) Validate() error {
 		return fmt.Errorf("tls fingerprint %q is not one of %s", s.TLSFingerprint, strings.Join(config.TLSFingerprints, ", "))
 	}
 	if d := s.DNS; d != nil {
-		if !slices.Contains([]string{"", "tcp", "tls", "https", "quic"}, d.Type) {
-			return fmt.Errorf("dns type %q is not one of tcp, tls, https, quic (UDP is the empty type)", d.Type)
+		if !slices.Contains([]string{"", "tcp", "tls", "https", "quic", "h3"}, d.Type) {
+			return fmt.Errorf("dns type %q is not one of tcp, tls, https, quic, h3 (UDP is the empty type)", d.Type)
 		}
 		// The canonical text of a resolver address the core accepts (no zone, not loopback, unspecified, multicast, link-local or
 		// IPv4-mapped): what the app stores, so the app and the service accept the same values.
@@ -278,8 +337,8 @@ func (s Snapshot) Validate() error {
 		if d.Port < 0 || d.Port > 65535 {
 			return fmt.Errorf("dns port %d must be from 1 to 65535, or 0 for the protocol's own", d.Port)
 		}
-		if !config.ValidResolverPath(d.Path) || (d.Path != "" && d.Type != "https") {
-			return fmt.Errorf("dns path %q must be empty, or an absolute path with no query, for an https resolver", d.Path)
+		if !config.ValidResolverPath(d.Path) || (d.Path != "" && !config.HasDNSPath(d.Type)) {
+			return fmt.Errorf("dns path %q must be empty, or an absolute path with no query, for an https or h3 resolver", d.Path)
 		}
 		for _, l := range []struct {
 			list        []DNSResolver
@@ -297,23 +356,44 @@ func (s Snapshot) Validate() error {
 			}
 		}
 	}
+	if _, err := s.Warp.Config(); err != nil {
+		return err
+	}
+	if d := s.DNS; d != nil {
+		if err := config.ValidateHosts(d.Hosts); err != nil {
+			return err
+		}
+		if err := config.ValidateDNSCache(d.NoCache, d.Stale, d.CacheSize); err != nil {
+			return err
+		}
+	}
 	if t := s.Tun; t != nil {
+		if err := t.UDPNAT.Validate(); err != nil {
+			return err
+		}
 		if !slices.Contains([]string{"", "gvisor", "mixed"}, t.Stack) {
 			return fmt.Errorf("tun stack %q is not gvisor or mixed (the system stack is the empty one)", t.Stack)
 		}
 		if t.MTU != 0 && (t.MTU < 1280 || t.MTU > config.MaxTunMTU) {
 			return fmt.Errorf("tun mtu %d must be 0 or from 1280 to %d", t.MTU, config.MaxTunMTU)
 		}
+		fake := ""
+		if s.DNS != nil {
+			fake = s.DNS.FakeIPRange
+		}
+		if err := config.ValidTunExclude(t.Exclude, fake); err != nil {
+			return err
+		}
 	}
 	if p := s.Proxy; p != nil {
 		if p.Port < 1024 || p.Port > 65535 {
 			return fmt.Errorf("proxy port %d must be from 1024 to 65535", p.Port)
 		}
+		if h := p.HTTPPort; h != 0 && (h < 1024 || h > 65535 || h == p.Port) {
+			return fmt.Errorf("proxy http port %d must be from 1024 to 65535 and not the other one", h)
+		}
 		if (p.User == "") != (p.Pass == "") {
 			return errors.New("proxy user and password go together")
-		}
-		if p.LAN && p.User == "" {
-			return errors.New("a proxy open to the network needs a user and a password")
 		}
 		if strings.Contains(p.User, ":") {
 			return errors.New("the proxy user name has no colon: HTTP logins split at the first one")
@@ -323,7 +403,7 @@ func (s Snapshot) Validate() error {
 				return fmt.Errorf("proxy user and password are at most %d bytes with no control characters", MaxProxyCredential)
 			}
 		}
-		if s.KillSwitch {
+		if s.KillSwitch && !p.Tun {
 			return errors.New("the kill switch guards the tun: it is not available with the local proxy")
 		}
 	}
@@ -400,7 +480,7 @@ func (s Snapshot) Validate() error {
 		}
 	}
 	if s.Auto != nil {
-		if s.Proxy != nil {
+		if s.Proxy != nil && !s.Proxy.Tun {
 			return errors.New("auto select moves the tun's default route: it is not available with the local proxy")
 		}
 		if err := s.Auto.validate(s.Tunnels); err != nil {
@@ -429,7 +509,7 @@ type ListCount struct {
 
 // APIRevision is bumped when the app needs something of the service that an older one would silently ignore (a new
 // snapshot field, say). The app compares it with the one it needs and says the service must be restarted.
-const APIRevision = 41 // 41: Connections also has the requests that rules refused (blocked; an older service leaves it empty); 40: Connections and CloseConnections (the connections the engine carries; an older service answers Unimplemented); 39: exclude_apps (Android applications the VPN leaves out; an older service puts them in the VPN); 38: ordered (lists apply in the order sent and the LAN is theirs to route; an older service applies block, direct, then tunnel lists and keeps the LAN direct); 37: dns.fallback and dns.direct (lists of resolvers asked in turn: more for the tunnels, and the ones for direct names, whose default is the system's own, asked from the physical interface so the kill switch lets them pass; an older service has one resolver for the tunnels and asks mDNSResponder for direct names); 36: proxy servers' names are asked of public resolvers in turn (UDP, TCP, then DoH and DoT with a fragmented handshake), skipping block-page answers, and bootstrap is gone; 35: Watch also carries auto select's own test results (auto_test), each as it is ready; 34: Watch (status, speeds and a heartbeat pushed to the app) and TestStream (a test's results as they are ready; an older service leaves the app to poll and to wait for Test); 33: auto select's per-connection strategies (round_robin, sticky) and AutoStatus.pooled; 32: latency (the service measures the default tunnel every ten minutes and on a change; an older service leaves the app to measure); 31: auto (the service tests the members and moves the default route; an older service keeps the selected tunnel); 30: tls_fragment and tls_record_fragment (an older service ignores them and sends the handshake whole); 29: proxy (a local SOCKS and HTTP proxy in place of the tun; an older service ignores it and runs the tun); 28: dns.port and dns.path, and dns.server may be a name (an older service accepts only an address on the protocol's own port); 27: dns.fake_ip and dns.fake_ip_range (fake addresses for names that resolve through a tunnel, off by default; an older service has none); 26: an OpenVPN tunnel asks the DNS resolvers its server pushes unless tunnels[].no_server_dns (an older service always uses the dns setting); 25: a tunnel can go through another (tunnels[].via) and a server's options can hold a shadowtls object (an older service would connect directly or refuse the key: the app sends neither to one); 24: dns (type and server of the tunnels' resolver) and tun (stack and MTU) in the snapshot (an older service ignores them); 23: rules can match the sniffed protocol, client and IP version (rules.protocol, client, ip_version: an older service would drop them and match everything else); 22: OpenConnect tunnels (options plus a sign-in in the spec, sent beside them and kept in memory); 21: more protocols (hysteria, socks, http, ssh, snell, WireGuard, and WireGuard files in parse_links), tcp_multi_path allowed; 20: stats has the current connection's totals (session); 19: stats can return the per-second speeds (since_speed); 18: stats is the traffic log by 5-minute bucket (since_bucket), not running counters; 17: stats and connected_since; 16: server_country (the country of each server, offline); 15: route_test and exit_ip, block IPv6; 14: block STUN and a default TLS fingerprint; 13: test methods (tcp, icmp, connect with a URL and a timeout); 12: rules and rule-set lists (check_rules, check_ruleset); 11: keyword, regexp, port, app and process list entries; 10: automatic bootstrap resolver; 9: block QUIC; 8: .srs lists (parse_entries data); 7: key password for an encrypted OpenVPN key; 6: final route; 5: bootstrap resolver; 4: kill switch (3: OpenVPN tunnels are tested by address)
+const APIRevision = 48 // 48: warp (an older service ignores it and connects without WARP, so the app says so), a WARP tunnel (tunnels[].warp; refused) with its state in the status, and WarpAccount, WarpInfo, WarpRemove, WarpScan and CheckNetwork (Unimplemented), and proxy.http_port (ignored); 47: rules by network (network_type, wifi_ssid, wifi_bssid, gateway_mac_address; an older service drops the condition, so the app never sends it such a rule), the dhcp resolver (refused), and dns.hosts, mdns, no_cache, cache_size and stale, and the tun's udp_* (ignored); 46: MASQUE and NaiveProxy tunnels, Hysteria2 through a realm, and DNS over HTTP/3 (an older service refuses the snapshot); 45: latency.down (the default server stopped answering while the network works; an older service never says so); 44: SpeedTest and DirectIp (an older service answers Unimplemented); 43: proxy.tun (the proxy beside the tun; an older service runs it in the tun's place) and a LAN proxy with no login (an older service refuses the snapshot); 42: tun.exclude (networks the tun leaves out; an older service keeps them in the VPN), the speed strategy (an older service refuses the snapshot) and SSTP and IKEv2 tunnels; 41: Connections also has the requests that rules refused (blocked; an older service leaves it empty); 40: Connections and CloseConnections (the connections the engine carries; an older service answers Unimplemented); 39: exclude_apps (Android applications the VPN leaves out; an older service puts them in the VPN); 38: ordered (lists apply in the order sent and the LAN is theirs to route; an older service applies block, direct, then tunnel lists and keeps the LAN direct); 37: dns.fallback and dns.direct (lists of resolvers asked in turn: more for the tunnels, and the ones for direct names, whose default is the system's own, asked from the physical interface so the kill switch lets them pass; an older service has one resolver for the tunnels and asks mDNSResponder for direct names); 36: proxy servers' names are asked of public resolvers in turn (UDP, TCP, then DoH and DoT with a fragmented handshake), skipping block-page answers, and bootstrap is gone; 35: Watch also carries auto select's own test results (auto_test), each as it is ready; 34: Watch (status, speeds and a heartbeat pushed to the app) and TestStream (a test's results as they are ready; an older service leaves the app to poll and to wait for Test); 33: auto select's per-connection strategies (round_robin, sticky) and AutoStatus.pooled; 32: latency (the service measures the default tunnel every ten minutes and on a change; an older service leaves the app to measure); 31: auto (the service tests the members and moves the default route; an older service keeps the selected tunnel); 30: tls_fragment and tls_record_fragment (an older service ignores them and sends the handshake whole); 29: proxy (a local SOCKS and HTTP proxy in place of the tun; an older service ignores it and runs the tun); 28: dns.port and dns.path, and dns.server may be a name (an older service accepts only an address on the protocol's own port); 27: dns.fake_ip and dns.fake_ip_range (fake addresses for names that resolve through a tunnel, off by default; an older service has none); 26: an OpenVPN tunnel asks the DNS resolvers its server pushes unless tunnels[].no_server_dns (an older service always uses the dns setting); 25: a tunnel can go through another (tunnels[].via) and a server's options can hold a shadowtls object (an older service would connect directly or refuse the key: the app sends neither to one); 24: dns (type and server of the tunnels' resolver) and tun (stack and MTU) in the snapshot (an older service ignores them); 23: rules can match the sniffed protocol, client and IP version (rules.protocol, client, ip_version: an older service would drop them and match everything else); 22: OpenConnect tunnels (options plus a sign-in in the spec, sent beside them and kept in memory); 21: more protocols (hysteria, socks, http, ssh, snell, WireGuard, and WireGuard files in parse_links), tcp_multi_path allowed; 20: stats has the current connection's totals (session); 19: stats can return the per-second speeds (since_speed); 18: stats is the traffic log by 5-minute bucket (since_bucket), not running counters; 17: stats and connected_since; 16: server_country (the country of each server, offline); 15: route_test and exit_ip, block IPv6; 14: block STUN and a default TLS fingerprint; 13: test methods (tcp, icmp, connect with a URL and a timeout); 12: rules and rule-set lists (check_rules, check_ruleset); 11: keyword, regexp, port, app and process list entries; 10: automatic bootstrap resolver; 9: block QUIC; 8: .srs lists (parse_entries data); 7: key password for an encrypted OpenVPN key; 6: final route; 5: bootstrap resolver; 4: kill switch (3: OpenVPN tunnels are tested by address)
 
 // Status is what the control socket returns for `status`.
 type Status struct {
@@ -451,6 +531,8 @@ type Status struct {
 	ConnectedSince int64    `json:"connected_since,omitempty"`
 	Warnings       []string `json:"warnings,omitempty"`
 	Error          string   `json:"error,omitempty"` // the last engine start failed
+	// ProxyError is why the proxy beside the tun could not listen (the VPN runs without it), or "".
+	ProxyError string `json:"proxy_error,omitempty"`
 	// Unavailable is why tunnels can't run in this build, or "".
 	Unavailable string `json:"unavailable,omitempty"`
 	// KillSwitch is the kill switch's state: armed means traffic that isn't the engine's is blocked.
@@ -461,6 +543,8 @@ type Status struct {
 	Tested map[string]TestRecord `json:"tested,omitempty"`
 	// Latency is the last measurement of the default tunnel; nil before the first one.
 	Latency *LatencyStatus `json:"latency,omitempty"`
+	// Warp is whether Cloudflare WARP works; nil while the VPN is off or runs without it.
+	Warp *WarpStatus `json:"warp,omitempty"`
 	// Exit is the address the internet sees through the default tunnel, looked up by the service; nil while unknown, and for a pool.
 	Exit *ExitStatus `json:"exit,omitempty"`
 	// Exits is where each server's own traffic leaves, by tunnel ID, as the service found out through that server after a successful test;
@@ -516,6 +600,12 @@ func (l LatencySpec) validate() error {
 	return TestOptions{Method: l.Method, URL: l.URL, TimeoutMS: l.TimeoutMS}.Validate()
 }
 
+// WarpStatus is connecting, up, down (nothing gets through it, and Error says why) or unknown (the server or the network fails, not WARP).
+type WarpStatus struct {
+	State string `json:"state"`
+	Error string `json:"error,omitempty"`
+}
+
 // LatencyStatus is the measurement of the default tunnel: three requests, summed up as the app's card shows them.
 type LatencyStatus struct {
 	Tunnel   string `json:"tunnel"`
@@ -525,6 +615,7 @@ type LatencyStatus struct {
 	LossPct  int    `json:"loss_pct"`
 	Sent     int    `json:"sent"`
 	Running  bool   `json:"running,omitempty"`
+	Down     bool   `json:"down,omitempty"` // no answer while the network itself works: the server is the one to blame
 }
 
 // AutoStatus is what auto select did and knows.
@@ -538,6 +629,8 @@ type AutoStatus struct {
 	// Pooled is true while the active set shares the default route (a per-connection strategy): Current is then the anchor, the best of
 	// them, and not the only server in use.
 	Pooled bool `json:"pooled,omitempty"`
+	// Speeds is the last measured download speed, in kbit/s, of each member that has one (the speed strategy).
+	Speeds map[string]int `json:"speeds,omitempty"`
 	// The last move: from this tunnel (empty for the first pick), why (first, faster, failed) and when.
 	SwitchFrom   string `json:"switch_from,omitempty"`
 	SwitchReason string `json:"switch_reason,omitempty"`
@@ -609,6 +702,7 @@ const (
 	AutoStable     = "stable"      // kept while it answers, left only when it fails
 	AutoFirstAlive = "first_alive" // the first member, in the person's order, that answers
 	AutoGaming     = "gaming"      // the lowest delay plus jitter, tested often
+	AutoSpeed      = "speed"       // the highest download speed among the few with the lowest delay (API rev 42)
 
 	// Per connection: the active set shares the default route, one connection at a time (API rev 33).
 	AutoRoundRobin = "round_robin" // each connection takes the next server
@@ -639,7 +733,7 @@ type AutoSpec struct {
 // and are not listed twice.
 func (a AutoSpec) validate(tunnels []TunnelSpec) error {
 	switch a.Strategy {
-	case AutoFastest, AutoStable, AutoFirstAlive, AutoGaming, AutoRoundRobin, AutoSticky:
+	case AutoFastest, AutoStable, AutoFirstAlive, AutoGaming, AutoSpeed, AutoRoundRobin, AutoSticky:
 	default:
 		return fmt.Errorf("auto: unknown strategy %q", a.Strategy)
 	}
@@ -785,6 +879,14 @@ type ExitIP struct {
 	// Provider is a known network's key (cloudflare, hetzner, ...), from the name of the network that owns the address; "" when it is
 	// none of those. The name itself never leaves the service: it is text from a third party.
 	Provider string `json:"provider,omitempty"`
+	ASN      uint32 // the number of the network that owns the address, when known
+}
+
+// SpeedResult is what a speed test knows so far (SpeedTestEvent).
+type SpeedResult struct {
+	speedtest.Result
+	Tunnel string
+	Direct bool
 }
 
 // TestResult is one tunnel's connectivity test: the time of one request through it in

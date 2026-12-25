@@ -119,6 +119,11 @@ func RouteTest(c config.Config, query string, lookup LookupFunc) (RouteResult, e
 	}
 	for _, r := range cfg.Route.Rules {
 		switch {
+		case dependsOnNetwork(r):
+			if !slices.Contains(res.Notes, networkNote) {
+				res.Notes = append(res.Notes, networkNote)
+			}
+			continue
 		case r["clash_mode"] != nil:
 			// The final route is a rule that applies in one mode (Config.Mode); in any other mode it does not exist.
 			mode, _ := r["clash_mode"].(string)
@@ -135,6 +140,11 @@ func RouteTest(c config.Config, query string, lookup LookupFunc) (RouteResult, e
 			res.Kind = "default"
 			res.Action, res.Tunnel = outcome(r)
 			return res, nil
+		case r["action"] == "resolve" && (r["domain"] != nil || r["domain_suffix"] != nil):
+			// The names the engine answers itself (DNS.Hosts, .local), looked up where a proxy takes them.
+			if own, _ := r["domain"].([]any); !ip.IsValid() && (slices.Contains(own, any(host)) || (r["domain_suffix"] != nil && strings.HasSuffix(host, ".local"))) {
+				ictx.DestinationAddresses = resolve()
+			}
 		case r["action"] == "resolve":
 			if !ip.IsValid() {
 				ictx.DestinationAddresses = resolve()
@@ -210,6 +220,22 @@ func bypassOwner(c config.Config) string {
 
 func isList(v any) bool { _, ok := v.([]any); return ok } // the engine's own rules name one protocol as text; a list's name several
 
+const networkNote = "A rule about the network this device is on (its kind, Wi-Fi or router) wasn't tested."
+
+// dependsOnNetwork is whether a rule looks at the network this device is on (config.NetworkMatch).
+func dependsOnNetwork(r map[string]any) bool {
+	for _, k := range []string{"network_type", "wifi_ssid", "wifi_bssid", "gateway_mac_address"} {
+		if r[k] != nil {
+			return true
+		}
+	}
+	if tags, _ := r["rule_set"].([]any); slices.ContainsFunc(tags, func(t any) bool { return config.IsNetworkSet(fmt.Sprint(t)) }) {
+		return true
+	}
+	subs, _ := r["rules"].([]any)
+	return slices.ContainsFunc(subs, func(s any) bool { m, _ := s.(map[string]any); return dependsOnNetwork(m) })
+}
+
 const trafficNote = "A rule about the traffic itself (its protocol, client or IP version) needs a real connection and wasn't tested."
 
 // outboundAction turns an outbound tag of the built config back into what it means.
@@ -217,7 +243,7 @@ func outboundAction(c config.Config, tag string) (rules.Action, string) {
 	switch tag {
 	case "direct":
 		return rules.Direct, ""
-	case config.SelectorTag:
+	case config.SelectorTag, config.WarpTag:
 		return rules.Tunnel, ""
 	}
 	for _, t := range c.Tunnels {

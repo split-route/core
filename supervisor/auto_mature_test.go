@@ -252,10 +252,10 @@ func TestTheHostWiresTheEnginesHooksToAutoSelect(t *testing.T) {
 	}
 	applied(t, a, f)
 	e := f.latest()
-	if e.poolFail == nil {
+	if e.dialFail == nil {
 		t.Fatal("the engine was not given the failure hook")
 	}
-	e.poolFail("t2")
+	e.dialFail("t2")
 	if len(a.auto.failed) != 1 {
 		t.Fatalf("the failure did not reach auto select: %d queued", len(a.auto.failed))
 	}

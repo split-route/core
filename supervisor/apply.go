@@ -10,9 +10,11 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"maps"
+	"net/netip"
 	"slices"
 	"strconv"
 	"strings"
@@ -100,16 +102,25 @@ func (a *Supervisor) Apply(s api.Snapshot) error {
 	}
 	a.applyMu.Lock()
 	defer a.applyMu.Unlock()
+	a.restored.Do(a.ks.Restore)
 	if err := a.applyLists(s); err != nil {
 		return err
 	}
 	// Before the engine starts, so the VPN never comes up unprotected; a failure stops the apply. Off, or the
-	// VPN switched off, is the user's intent: that alone removes the rules (a crash never does).
-	a.ks.setProxy(s.Proxy != nil)
+	// VPN switched off (unless the switch is to hold then too), is the user's intent: that alone removes the rules (a crash never does).
+	a.ks.setProxy(s.Proxy != nil && !s.Proxy.Tun)
 	if !s.VPN {
 		a.ks.clear() // switched off by the person: a barrier a failed restart left must not outlive it
 	}
-	if err := a.ks.Set(s.VPN && s.KillSwitch, s.KillSwitchLAN); err != nil {
+	var tun api.TunSpec
+	if s.Tun != nil {
+		tun = *s.Tun
+	}
+	exclude := make([]netip.Prefix, len(tun.Exclude))
+	for i, p := range tun.Exclude {
+		exclude[i] = netip.MustParsePrefix(p) // checked by Validate
+	}
+	if err := a.ks.Set(s.KillSwitch && (s.VPN || s.KillSwitchAlways), s.KillSwitchLAN, exclude); err != nil {
 		return err
 	}
 	for _, id := range s.Retry {
@@ -122,10 +133,15 @@ func (a *Supervisor) Apply(s api.Snapshot) error {
 	s.Selected = autoSelected(a.auto, s)
 	ids := make([]string, 0, len(s.Tunnels))
 	sigs := make(map[string]string, len(s.Tunnels))
+	warpID := ""
 	for _, t := range s.Tunnels {
 		ids = append(ids, t.ID)
 		sigs[t.ID] = exitSig(t)
+		if t.Warp {
+			warpID = t.ID
+		}
 	}
+	a.host.setWarpID(warpID)
 	a.tests.keep(ids)
 	a.exits.keep(sigs)
 	a.latency.configure(s.Latency)
@@ -142,20 +158,16 @@ func (a *Supervisor) Apply(s api.Snapshot) error {
 	if s.DNS != nil {
 		dns = *s.DNS
 	}
-	var more, direct []config.Resolver
-	for _, r := range dns.Fallback {
-		more = append(more, r.Config())
-	}
-	for _, r := range dns.Direct {
-		direct = append(direct, r.Config())
-	}
-	a.host.setDNS(dns.Type, dns.Server, uint16(dns.Port), dns.Path, dns.FakeIP, dns.FakeIPRange, more, direct)
-	var tun api.TunSpec
-	if s.Tun != nil {
-		tun = *s.Tun
-	}
-	a.host.setTun(tun.Stack, tun.MTU)
+	a.host.setDNS(dns.Config())
+	a.host.setTun(tun.Stack, tun.MTU, tun.Exclude, tun.UDPNAT)
 	a.host.setProxy(s.Proxy)
+	w, err := s.Warp.Config()
+	if err != nil {
+		return err
+	}
+	if a.host.setWarp(w) {
+		a.exit.forget()
+	}
 	a.host.setVPN(s.VPN)
 	a.reconcile(s)
 	a.rememberRouting(s)
@@ -182,12 +194,11 @@ func (a *Supervisor) applyLists(s api.Snapshot) error {
 	// Each list is entries (custom text, an import, a release list) or a binary rule-set (built from rules, or
 	// imported as an .srs / JSON source and kept as it is).
 	type content struct {
-		es       rules.Entries
-		srs      []byte // set for a rule-set list
-		programs bool
-		ips      bool
-		match    *config.RouteMatch // the route-level fields of a rule built from fields (protocol, client, IP version)
-		noSet    bool               // a rule of only route-level fields: no rule-set file at all
+		es    rules.Entries
+		srs   []byte // set for a rule-set list
+		ips   bool
+		match *config.RouteMatch // the route-level fields of a rule built from fields (protocol, client, IP version)
+		noSet bool               // a rule of only route-level fields: no rule-set file at all
 	}
 	data := make([]content, len(s.Lists))
 	for i, l := range s.Lists {
@@ -199,7 +210,6 @@ func (a *Supervisor) applyLists(s api.Snapshot) error {
 			}
 			if !l.Rules.HasSet() {
 				data[i].noSet = true
-				data[i].programs = l.Rules.Programs()
 				break
 			}
 			b, err := srs.CompileRules(*l.Rules)
@@ -214,7 +224,7 @@ func (a *Supervisor) applyLists(s api.Snapshot) error {
 			if err != nil {
 				return fmt.Errorf("list %s: %w", l.Name, err)
 			}
-			data[i].es, data[i].programs, data[i].ips = es, es.MatchesPrograms(), len(es.V4)+len(es.V6) > 0
+			data[i].es, data[i].ips = es, len(es.V4)+len(es.V6) > 0
 		}
 	}
 	dir := ruleset.Dir(a.host.workDir)
@@ -227,14 +237,14 @@ func (a *Supervisor) applyLists(s api.Snapshot) error {
 		if data[i].noSet {
 			// Nothing is read for it: the route rule holds the conditions. Its files (from an earlier version of the rule) go.
 		} else if binary {
-			files, programs, ips, err := srs.RuleSetFiles(id, l.Action, data[i].srs)
+			files, ips, err := srs.RuleSetFiles(id, l.Action, data[i].srs)
 			if err == nil {
 				err = ruleset.WriteFiles(dir, id, files)
 			}
 			if err != nil {
 				return fmt.Errorf("list %s: %w", l.Name, err)
 			}
-			data[i].programs, data[i].ips = programs, ips
+			data[i].ips = ips
 		} else {
 			w, err := ruleset.Write(dir, id, l.Action, data[i].es)
 			if err != nil {
@@ -248,7 +258,7 @@ func (a *Supervisor) applyLists(s api.Snapshot) error {
 			keep = append(keep, id)
 		}
 		counts = append(counts, api.ListCount{Name: l.Name, Action: l.Action, Entries: entryCount(data[i].es)})
-		hl = append(hl, hostList{ID: id, Name: l.Name, Action: l.Action, Tunnel: l.Tunnel, Binary: binary, Programs: data[i].programs, IPs: data[i].ips, Match: data[i].match})
+		hl = append(hl, hostList{ID: id, Name: l.Name, Action: l.Action, Tunnel: l.Tunnel, Binary: binary, IPs: data[i].ips, Match: data[i].match})
 	}
 	if err := ruleset.Prune(dir, keep); err != nil {
 		log.Printf("rulesets: %v", err)
@@ -335,7 +345,7 @@ func fingerprint(t api.TunnelSpec) string {
 
 // lacksCredentials is whether a session tunnel needs a sign-in (or an OpenVPN key password) and has none yet.
 func lacksCredentials(t api.TunnelSpec) bool {
-	if t.Protocol == api.ProtocolOpenConnect {
+	if api.SignInBeside(t.Protocol) {
 		return t.NeedsAuth && t.Username == "" && t.Password == ""
 	}
 	if t.Protocol != api.ProtocolOpenVPN {
@@ -386,8 +396,8 @@ func (a *Supervisor) connect(t api.TunnelSpec, viaName string) error {
 // again here and the options come from it; the core refuses options of any other
 // protocol that could read a file or steer the engine's own traffic.
 func options(t api.TunnelSpec) (json.RawMessage, error) {
-	if t.Protocol == api.ProtocolOpenConnect {
-		return openConnectOptions(t)
+	if api.SignInBeside(t.Protocol) {
+		return signInOptions(t)
 	}
 	if t.Protocol != api.ProtocolOpenVPN {
 		if err := config.CheckTunnel(t.Protocol, t.Options); err != nil {
@@ -406,10 +416,10 @@ func options(t api.TunnelSpec) (json.RawMessage, error) {
 	return json.Marshal(ep)
 }
 
-// openConnectOptions checks the saved options (which hold no sign-in) and adds the sign-in the app sent, in memory only. The
-// engine uses it for one login: when the server refuses it, sing-box forgets the password and asks again, and the tunnel
-// then waits for the app (needs_auth) instead of trying the same password a second time.
-func openConnectOptions(t api.TunnelSpec) (json.RawMessage, error) {
+// signInOptions checks the saved options (which hold no sign-in) and adds the sign-in the app sent, in memory only. The
+// engine uses it for one login. When the server refuses it, OpenConnect forgets the password and asks again, and the tunnel
+// then waits for the app (needs_auth) instead of trying the same password a second time; SSTP and IKEv2 stop for good.
+func signInOptions(t api.TunnelSpec) (json.RawMessage, error) {
 	if err := config.CheckTunnel(t.Protocol, t.Options); err != nil {
 		return nil, err
 	}
@@ -422,6 +432,10 @@ func openConnectOptions(t api.TunnelSpec) (json.RawMessage, error) {
 	}
 	if t.Password != "" {
 		o["password"] = t.Password
+	}
+	// The engine refuses to start with an IKEv2 client that has nothing to sign in with, and every tunnel would go down with it.
+	if t.Protocol == api.ProtocolIKEv2 && t.Username == "" && !config.IKEv2SignsInWithoutUser(o) {
+		return nil, errors.New("this server needs a user name, a pre-shared key or a client certificate")
 	}
 	return json.Marshal(o)
 }

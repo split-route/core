@@ -41,6 +41,9 @@ type Platform interface {
 	// ConnectionOwner is the package name of the application behind a connection in the tunnel (protocol: 6 TCP, 17 UDP), empty when
 	// the system doesn't say.
 	ConnectionOwner(protocol int32, source string, sourcePort int32, destination string, destinationPort int32) (string, error)
+	// WifiState is the Wi-Fi the phone is on, "<bssid>\n<ssid>", or "" when it is on none or the system doesn't say: it says only to an
+	// application with the location permission, allowed all the time, and while location is on. Asked only while a rule names a Wi-Fi.
+	WifiState() (string, error)
 	// SDKVersion is Android's API level (Build.VERSION.SDK_INT).
 	SDKVersion() int32
 	// SetKillSwitch arms or releases the kill switch's hole: a tunnel that takes the given routes (comma-separated "address/prefix")
