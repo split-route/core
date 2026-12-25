@@ -96,6 +96,8 @@ jobs:
       - run: |
           v=$(go list -m -f '{{.Version}}' github.com/sagernet/gomobile)
           go install github.com/sagernet/gomobile/cmd/gomobile@$v github.com/sagernet/gomobile/cmd/gobind@$v
-          export ANDROID_NDK_HOME="${ANDROID_NDK_HOME:-$(ls -d "$ANDROID_HOME"/ndk/* | tail -1)}"
+          # Not the image's default (27): its linker does not know a relocation in NaiveProxy's library.
+          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/28.2.13676358"
+          [ -d "$ANDROID_NDK_HOME" ] || "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;${ANDROID_NDK_HOME##*/}"
           gomobile bind -trimpath -ldflags "-s -w -extldflags=-Wl,--pack-dyn-relocs=android" -o "$RUNNER_TEMP/core.aar" -target android/arm64 -androidapi 24 \
             -javapkg=app.splitroute -libname=splitroutecore -tags $TAGS ./platform/mobile
