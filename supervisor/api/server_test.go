@@ -32,11 +32,14 @@ func (f *fake) Apply(s Snapshot) error {
 	return f.err
 }
 func (f *fake) Answer(_ string, c Credentials) error { f.answered = c; return f.err }
-func (f *fake) Logs() []string                       { return []string{"a"} }
+func (f *fake) Logs() []LogLine                      { return []LogLine{{At: time.UnixMilli(7), Text: "a"}} }
 func (f *fake) CanonEntries(l []string) []Canon {
 	return []Canon{{Line: l[0], Entry: strings.ToLower(l[0])}}
 }
 func (f *fake) Traffic(int64) (Traffic, bool) { return Traffic{}, false }
+func (f *fake) Usage(since int64) ([]UsageEntry, bool) {
+	return []UsageEntry{{UsageKey: UsageKey{Slot: since, App: "/a", Site: "example.com", Tunnel: "de"}, Up: 1, Down: 2}}, true
+}
 func (f *fake) Connections(since int64) ([]corestatus.Connection, bool) {
 	return []corestatus.Connection{
 		{ID: "1", Host: "a.example", Port: 443, Rule: "list", List: "Near", Direct: true, Up: since, Down: 2, Started: time.UnixMilli(5)},
@@ -99,6 +102,14 @@ func TestStatusCarriesTheAPIRevision(t *testing.T) {
 	c, _ := dial(t, &fake{})
 	r, err := c.Status(context.Background(), &pb.StatusRequest{})
 	if err != nil || r.GetBootId() != "b1" || int(r.GetApiRev()) != APIRevision {
+		t.Fatalf("%+v, %v", r, err)
+	}
+}
+
+func TestLogsSayWhenEachLineWas(t *testing.T) {
+	c, _ := dial(t, &fake{})
+	r, err := c.Logs(context.Background(), &pb.LogsRequest{})
+	if err != nil || len(r.GetLines()) != 1 || r.GetLines()[0] != "a" || len(r.GetAtMs()) != 1 || r.GetAtMs()[0] != 7 {
 		t.Fatalf("%+v, %v", r, err)
 	}
 }
@@ -187,6 +198,17 @@ func TestTestOptionsAreValidated(t *testing.T) {
 		if _, err := c.Test(context.Background(), r); code(err) != codes.InvalidArgument {
 			t.Errorf("%+v: %v", r, err)
 		}
+	}
+}
+
+func TestUsage(t *testing.T) {
+	c, _ := dial(t, &fake{})
+	r, err := c.Usage(context.Background(), &pb.UsageRequest{SinceSlot: 7})
+	if err != nil || !r.GetRecording() || len(r.GetEntries()) != 1 {
+		t.Fatalf("%v %v", r, err)
+	}
+	if e := r.GetEntries()[0]; e.GetSlot() != 7 || e.GetApp() != "/a" || e.GetSite() != "example.com" || e.GetTunnel() != "de" || e.GetDirect() || e.GetUp() != 1 || e.GetDown() != 2 {
+		t.Errorf("%v", e)
 	}
 }
 

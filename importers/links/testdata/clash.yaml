@@ -1,0 +1,56 @@
+port: 7890
+mode: rule
+x-common: &common
+  udp: true
+  skip-cert-verify: false
+dns: {enable: true, nameserver: [1.1.1.1]}
+proxies:
+  - {name: "🇩🇪 ss", type: ss, server: ss.example.com, port: 443, cipher: chacha20-ietf-poly1305, password: 0123, udp: true}
+  - {name: ss-uot, type: ss, server: ss.example.com, port: 443, cipher: aes-128-gcm, password: "p", udp-over-tcp: true, smux: {enabled: false}}
+  - {name: ss-obfs, type: ss, server: ss.example.com, port: 443, cipher: aes-128-gcm, password: "p", plugin: obfs, plugin-opts: {mode: tls, host: bing.com}}
+  - {name: ss-v2ray, type: ss, server: ss.example.com, port: 443, cipher: aes-128-gcm, password: "p", plugin: v2ray-plugin, plugin-opts: {mode: websocket, tls: true, host: h.example, path: "/a;b", mux: false}}
+  - {name: ss-stls, type: ss, server: ss.example.com, port: 443, cipher: aes-128-gcm, password: "p", udp-over-tcp: true, udp-over-tcp-version: 2, client-fingerprint: chrome, plugin: shadow-tls, plugin-opts: {host: cloud.example.com, password: q, version: 3}}
+  - name: vmess-ws
+    <<: *common
+    type: vmess
+    server: vm.example.com
+    port: "443"
+    uuid: b831381d-6324-4d53-ad4f-8cda48b30811
+    alterId: 0
+    cipher: auto
+    tls: true
+    network: ws
+    ws-opts:
+      path: /ray
+      headers: {Host: cdn.example.com}
+      max-early-data: 2048
+      early-data-header-name: Sec-WebSocket-Protocol
+  - {name: vmess-up, type: vmess, server: vm.example.com, port: 80, uuid: b831381d-6324-4d53-ad4f-8cda48b30811, alterId: 0, cipher: auto, network: ws, ws-opts: {path: /u, v2ray-http-upgrade: true, headers: {Host: cdn.example.com}}}
+  - {name: vmess-h2, type: vmess, server: vm.example.com, port: 443, uuid: b831381d-6324-4d53-ad4f-8cda48b30811, alterId: 0, cipher: auto, tls: true, servername: h.example, network: h2, h2-opts: {host: [h.example], path: /}}
+  - name: vless-reality
+    type: vless
+    server: vl.example.com
+    port: 443
+    uuid: b831381d-6324-4d53-ad4f-8cda48b30811
+    network: tcp
+    tls: true
+    udp: true
+    flow: xtls-rprx-vision
+    servername: www.example.com
+    client-fingerprint: chrome
+    reality-opts:
+      public-key: jNXHt1yRo0vDuchQlIP6Z0ZvjT3KtzVI-T4E7RoLJS0
+      short-id: 01234567
+  - {name: vless-grpc, type: vless, server: vl.example.com, port: 443, uuid: b831381d-6324-4d53-ad4f-8cda48b30811, tls: true, network: grpc, grpc-opts: {grpc-service-name: svc}, smux: {enabled: true, protocol: smux, max-streams: 8, padding: true}}
+  - {name: trojan, type: trojan, server: tr.example.com, port: 443, password: "pw", sni: t.example, alpn: [h2, http/1.1], skip-cert-verify: true}
+  - {name: anytls, type: anytls, server: an.example.com, port: 443, password: "pw", client-fingerprint: firefox, idle-session-timeout: 30}
+  - {name: hy2, type: hysteria2, server: hy.example.com, ports: 20000-30000/40000, hop-interval: 30, password: "pw", up: "30 Mbps", down: 200, obfs: salamander, obfs-password: "o", sni: h.example}
+  - {name: hy1, type: hysteria, server: hy.example.com, port: 443, auth-str: a, up: 30, down: 100 mbps, protocol: udp, sni: h.example, alpn: [h3]}
+  - {name: tuic, type: tuic, server: tu.example.com, port: 443, uuid: b831381d-6324-4d53-ad4f-8cda48b30811, password: "pw", congestion-controller: bbr, udp-relay-mode: native, reduce-rtt: true, heartbeat-interval: 10000, alpn: [h3], disable-sni: true}
+  - {name: socks, type: socks5, server: so.example.com, port: 1080, username: u, password: "pw"}
+  - {name: http, type: http, server: ht.example.com, port: 443, username: u, password: "pw", tls: true, sni: h.example}
+  - {name: wg, type: wireguard, server: 192.0.2.1, port: 2480, ip: 172.16.0.2, ipv6: "fd01::2", private-key: eCtXsJZ27+4PbhDkHnB923tkUn2Gj59wZw5wFA75MnU=, public-key: Cr8hWlKvtDt7nrvf+f0brNQQzabAqrjfBvas9pmowjo=, reserved: [209, 98, 59], mtu: 1408, udp: true}
+  - {name: direct, type: direct}
+proxy-groups:
+  - {name: auto, type: url-test, proxies: [trojan]}
+rules: ["MATCH,auto"]

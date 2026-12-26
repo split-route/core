@@ -34,6 +34,7 @@ const (
 	Supervisor_Test_FullMethodName             = "/splitroute.v1.Supervisor/Test"
 	Supervisor_ServerCountries_FullMethodName  = "/splitroute.v1.Supervisor/ServerCountries"
 	Supervisor_Traffic_FullMethodName          = "/splitroute.v1.Supervisor/Traffic"
+	Supervisor_Usage_FullMethodName            = "/splitroute.v1.Supervisor/Usage"
 	Supervisor_Logs_FullMethodName             = "/splitroute.v1.Supervisor/Logs"
 	Supervisor_RouteTest_FullMethodName        = "/splitroute.v1.Supervisor/RouteTest"
 	Supervisor_Connections_FullMethodName      = "/splitroute.v1.Supervisor/Connections"
@@ -63,6 +64,8 @@ type SupervisorClient interface {
 	Test(ctx context.Context, in *TestRequest, opts ...grpc.CallOption) (*TestResponse, error)
 	ServerCountries(ctx context.Context, in *ServerCountriesRequest, opts ...grpc.CallOption) (*ServerCountriesResponse, error)
 	Traffic(ctx context.Context, in *TrafficRequest, opts ...grpc.CallOption) (*TrafficResponse, error)
+	// What each program, site and server carried, while the snapshot's usage flag is on. Asking from a slot forgets what is before it.
+	Usage(ctx context.Context, in *UsageRequest, opts ...grpc.CallOption) (*UsageResponse, error)
 	Logs(ctx context.Context, in *LogsRequest, opts ...grpc.CallOption) (*LogsResponse, error)
 	RouteTest(ctx context.Context, in *RouteTestRequest, opts ...grpc.CallOption) (*RouteResult, error)
 	// Connections (API rev 40) is the connections the engine carries now and the ones that closed lately, for a page that asks again
@@ -161,6 +164,16 @@ func (c *supervisorClient) Traffic(ctx context.Context, in *TrafficRequest, opts
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(TrafficResponse)
 	err := c.cc.Invoke(ctx, Supervisor_Traffic_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *supervisorClient) Usage(ctx context.Context, in *UsageRequest, opts ...grpc.CallOption) (*UsageResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(UsageResponse)
+	err := c.cc.Invoke(ctx, Supervisor_Usage_FullMethodName, in, out, cOpts...)
 	if err != nil {
 		return nil, err
 	}
@@ -374,6 +387,8 @@ type SupervisorServer interface {
 	Test(context.Context, *TestRequest) (*TestResponse, error)
 	ServerCountries(context.Context, *ServerCountriesRequest) (*ServerCountriesResponse, error)
 	Traffic(context.Context, *TrafficRequest) (*TrafficResponse, error)
+	// What each program, site and server carried, while the snapshot's usage flag is on. Asking from a slot forgets what is before it.
+	Usage(context.Context, *UsageRequest) (*UsageResponse, error)
 	Logs(context.Context, *LogsRequest) (*LogsResponse, error)
 	RouteTest(context.Context, *RouteTestRequest) (*RouteResult, error)
 	// Connections (API rev 40) is the connections the engine carries now and the ones that closed lately, for a page that asks again
@@ -435,6 +450,9 @@ func (UnimplementedSupervisorServer) ServerCountries(context.Context, *ServerCou
 }
 func (UnimplementedSupervisorServer) Traffic(context.Context, *TrafficRequest) (*TrafficResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method Traffic not implemented")
+}
+func (UnimplementedSupervisorServer) Usage(context.Context, *UsageRequest) (*UsageResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method Usage not implemented")
 }
 func (UnimplementedSupervisorServer) Logs(context.Context, *LogsRequest) (*LogsResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method Logs not implemented")
@@ -609,6 +627,24 @@ func _Supervisor_Traffic_Handler(srv interface{}, ctx context.Context, dec func(
 	}
 	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
 		return srv.(SupervisorServer).Traffic(ctx, req.(*TrafficRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _Supervisor_Usage_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(UsageRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(SupervisorServer).Usage(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: Supervisor_Usage_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(SupervisorServer).Usage(ctx, req.(*UsageRequest))
 	}
 	return interceptor(ctx, in, info, handler)
 }
@@ -903,6 +939,10 @@ var Supervisor_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "Traffic",
 			Handler:    _Supervisor_Traffic_Handler,
+		},
+		{
+			MethodName: "Usage",
+			Handler:    _Supervisor_Usage_Handler,
 		},
 		{
 			MethodName: "Logs",

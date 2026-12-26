@@ -320,12 +320,14 @@ func TestParseBodies(t *testing.T) {
 	})
 
 	for name, tt := range map[string]struct{ body, reason string }{
-		"empty":       {"  \n", "nothing"},
-		"html page":   {"<html><body>Please log in</body></html>", "not a list"},
-		"clash yaml":  {"port: 7890\nproxies:\n  - name: a\n    type: vless\n", "Clash"},
-		"plain words": {"hello world", "not a list"},
-		"empty json":  {`{"log":{}}`, "no outbounds"},
-		"bad json":    {`{"outbounds":`, "malformed"},
+		"empty":                 {"  \n", "nothing"},
+		"html page":             {"<html><body>Please log in</body></html>", "not a list"},
+		"clash without servers": {"port: 7890\nproxies: []\n", "no servers"},
+		"clash with providers":  {"proxy-providers:\n  a:\n    url: https://a.example/x\n", "proxy-providers"},
+		"clash that isn't yaml": {"proxies:\n  - {name: a, password: s3cret\n", "isn't valid YAML"},
+		"plain words":           {"hello world", "not a list"},
+		"empty json":            {`{"log":{}}`, "no outbounds"},
+		"bad json":              {`{"outbounds":`, "malformed"},
 	} {
 		t.Run("refuses "+name, func(t *testing.T) {
 			_, err := Parse([]byte(tt.body))

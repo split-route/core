@@ -111,7 +111,20 @@ func (s *supervisorServer) Traffic(_ context.Context, r *pb.TrafficRequest) (*pb
 }
 
 func (s *supervisorServer) Logs(context.Context, *pb.LogsRequest) (*pb.LogsResponse, error) {
-	return &pb.LogsResponse{Lines: s.b.Logs()}, nil
+	out := &pb.LogsResponse{}
+	for _, x := range s.b.Logs() {
+		out.Lines, out.AtMs = append(out.Lines, x.Text), append(out.AtMs, x.At.UnixMilli())
+	}
+	return out, nil
+}
+
+func (s *supervisorServer) Usage(_ context.Context, r *pb.UsageRequest) (*pb.UsageResponse, error) {
+	list, on := s.b.Usage(r.GetSinceSlot())
+	out := &pb.UsageResponse{Recording: on, Entries: make([]*pb.UsageEntry, len(list))}
+	for i, u := range list {
+		out.Entries[i] = &pb.UsageEntry{Slot: u.Slot, App: u.App, Site: u.Site, Direct: u.Direct, Pooled: u.Pooled, Tunnel: u.Tunnel, Up: u.Up, Down: u.Down}
+	}
+	return out, nil
 }
 
 func (s *supervisorServer) Connections(_ context.Context, r *pb.ConnectionsRequest) (*pb.ConnectionsResponse, error) {

@@ -21,12 +21,7 @@ func (h *host) pump(e Engine) {
 	for ev := range e.Events() {
 		switch ev.Kind {
 		case status.EventLog:
-			h.mu.Lock()
-			h.logs = append(h.logs, redactLog(ev.Message))
-			if len(h.logs) > logLines {
-				h.logs = append(h.logs[:0], h.logs[len(h.logs)-logLines:]...)
-			}
-			h.mu.Unlock()
+			h.keepLine(api.LogLine{At: ev.Time, Text: redactLog(ev.Message)})
 		case status.EventTunnel:
 			h.sync(e)
 		}
@@ -122,10 +117,13 @@ func (h *host) tunnelsRunning() bool {
 }
 
 // note adds a line to the log (auto select's decisions).
-func (h *host) note(msg string) {
+func (h *host) note(msg string) { h.keepLine(api.LogLine{At: time.Now(), Text: msg}) }
+
+// keepLine adds a line to the log, which keeps its last logLines.
+func (h *host) keepLine(x api.LogLine) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	h.logs = append(h.logs, msg)
+	h.logs = append(h.logs, x)
 	if len(h.logs) > logLines {
 		h.logs = append(h.logs[:0], h.logs[len(h.logs)-logLines:]...)
 	}
@@ -176,7 +174,7 @@ func (h *host) closeConnections(ids []string) {
 	}
 }
 
-func (h *host) logLines() []string {
+func (h *host) logLines() []api.LogLine {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	return slices.Clone(h.logs)

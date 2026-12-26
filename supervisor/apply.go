@@ -152,6 +152,7 @@ func (a *Supervisor) Apply(s api.Snapshot) error {
 	a.host.setBlockIPv6(s.BlockIPv6)
 	a.host.setExcludeApps(s.ExcludeApps)
 	a.host.setStats(s.Stats)
+	a.usage.set(s.Usage, time.Now())
 	a.host.setTLSFingerprint(s.TLSFingerprint)
 	a.host.setTLSFragment(s.TLSFragment, s.TLSRecordFragment)
 	var dns api.DNSSpec

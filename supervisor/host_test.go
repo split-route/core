@@ -520,6 +520,25 @@ func TestHostReportsAConnectedTunnel(t *testing.T) {
 	}
 }
 
+// The log keeps its last lines, each with the time it was logged, not the time it was read from the engine.
+func TestHostKeepsItsLastLogLinesWithTheirTimes(t *testing.T) {
+	h, _ := testHost(t)
+	e := &fakeEngine{events: make(chan status.Event, logLines+1)}
+	for i := range logLines + 1 {
+		e.events <- status.Event{Kind: status.EventLog, Time: time.UnixMilli(int64(i)), Message: "line"}
+	}
+	close(e.events)
+	h.pump(e)
+	got := h.logLines()
+	if len(got) != logLines || got[0].At.UnixMilli() != 1 || got[logLines-1].At.UnixMilli() != logLines {
+		t.Fatalf("%d lines, from %v to %v", len(got), got[0], got[len(got)-1])
+	}
+	h.note("auto: x")
+	if last := h.logLines()[logLines-1]; last.Text != "auto: x" || time.Since(last.At) > time.Minute {
+		t.Fatalf("the note is %+v", last)
+	}
+}
+
 // Credentials are in the wanted set and in the engine's config, nowhere else.
 func TestHostKeepsCredentialsToItself(t *testing.T) {
 	h, f := testHost(t)

@@ -88,6 +88,7 @@ type Supervisor struct {
 	net      Network
 	cleanup  func()
 	traffic  *trafficLog // what the engine carried, by time (see trafficlog.go)
+	usage    *usageLog   // by program, site and server; only while the snapshot asks for it
 	auto     *autoCtl    // auto select: tests the members and moves the default route (auto.go)
 	tests    *testLog
 	hub      *hub        // the events Watch sends (hub.go)
@@ -145,6 +146,7 @@ func New(c Config) (*Supervisor, error) {
 		tests:   tl,
 		hub:     newHub(),
 		traffic: newTrafficLog(),
+		usage:   newUsageLog(filepath.Join(c.WorkDir, "usage-log.json")),
 	}
 	s.auto.emit = func(id string, r api.TestResult, at time.Time) {
 		if s.hub.count() > 0 {
@@ -202,6 +204,9 @@ func (a *Supervisor) Traffic(sinceBucket int64) (api.Traffic, bool) {
 	return api.Traffic{Buckets: a.traffic.since(sinceBucket), Session: a.traffic.currentSession(a.host.connectedSince())}, true
 }
 
+// Usage is api.Backend's.
+func (a *Supervisor) Usage(sinceSlot int64) ([]api.UsageEntry, bool) { return a.usage.from(sinceSlot) }
+
 // Speeds are the per-second rates after `sinceMS`; nothing while recording is off (no tracker is attached).
 func (a *Supervisor) Speeds(sinceMS int64) []api.SpeedSample {
 	if !a.host.recording() {
@@ -219,7 +224,7 @@ func (a *Supervisor) Blocked(sinceMS int64) []status.Blocked {
 }
 func (a *Supervisor) CloseConnections(ids []string) { a.host.closeConnections(ids) }
 
-func (a *Supervisor) Logs() []string { return a.host.logLines() }
+func (a *Supervisor) Logs() []api.LogLine { return a.host.logLines() }
 
 // Run keeps the supervisor up until ctx ends. It has nothing to apply at start:
 // the app sends the snapshot once it sees a new boot ID. The order is fixed:

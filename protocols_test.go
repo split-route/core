@@ -415,3 +415,18 @@ func TestInstanceStartsWithTheEditorsExtraOptions(t *testing.T) {
 		})
 	}
 }
+
+// Every kind of server read from a Clash configuration starts in the engine as it was imported.
+func TestImportedClashServersStart(t *testing.T) {
+	b, err := os.ReadFile("importers/links/testdata/clash.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := links.Parse(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range r.Nodes {
+		t.Run(n.Name, func(t *testing.T) { startsNode(t, n) })
+	}
+}

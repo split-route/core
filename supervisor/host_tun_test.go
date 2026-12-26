@@ -58,7 +58,7 @@ func TestHostLiveTun(t *testing.T) {
 		}
 	}
 	if v.state != api.Connected {
-		t.Fatalf("the tunnel never connected: %+v\n%s", v, strings.Join(h.logLines(), "\n"))
+		t.Fatalf("the tunnel never connected: %+v\n%v", v, h.logLines())
 	}
 	time.Sleep(time.Second)
 	during := sh("route", "-n", "get", "1.1.1.1")

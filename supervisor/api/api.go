@@ -19,7 +19,7 @@ type Backend interface {
 	Status() Status
 	Apply(Snapshot) error
 	Answer(id string, c Credentials) error
-	Logs() []string
+	Logs() []LogLine
 	Restart() error
 	// Test measures each tunnel (by ID): one request through it, or a TCP connect or ping to its server. The options are
 	// validated before the call (https only for a request's address).
@@ -51,6 +51,9 @@ type Backend interface {
 	// Traffic is the log of what the engine carried, in 5-minute buckets from `sinceBucket` on; false while recording is off (the
 	// snapshot's stats flag). The log is in memory only and starts empty with the service.
 	Traffic(sinceBucket int64) (Traffic, bool)
+	// Usage is what each program, site and server carried from slot `sinceSlot` on, and forgets what is before it; false while the
+	// snapshot's usage flag is off.
+	Usage(sinceSlot int64) ([]UsageEntry, bool)
 	// Speeds are the per-second rates the service saw after `sinceMS`, oldest first (the last two minutes at most).
 	Speeds(sinceMS int64) []SpeedSample
 }

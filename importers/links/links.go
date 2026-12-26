@@ -17,7 +17,6 @@ import (
 	"fmt"
 	"net"
 	"net/url"
-	"regexp"
 	"strconv"
 	"strings"
 )
@@ -52,10 +51,9 @@ type Result struct {
 	Skipped []Skip
 }
 
-var clashRe = regexp.MustCompile(`(?m)^proxies\s*:`)
-
 // Parse reads text as a subscription body or pasted links: a list of share
-// links (one per line, or base64 of that), a sing-box config with outbounds, or a WireGuard configuration (wg-quick).
+// links (one per line, or base64 of that), a sing-box config with outbounds, a WireGuard configuration (wg-quick), or a Clash
+// configuration (its servers only).
 // It returns an error only when the text is not any of these; per-node
 // problems are in Result.Skipped.
 func Parse(text []byte) (Result, error) {
@@ -70,7 +68,7 @@ func Parse(text []byte) (Result, error) {
 		return parseWireGuardConf(s)
 	}
 	if clashRe.MatchString(s) {
-		return Result{}, errors.New("this is a Clash configuration, which isn't supported yet; use a link list or sing-box format")
+		return parseClash(s)
 	}
 	lines := splitLines(s)
 	if !anyLink(lines) {

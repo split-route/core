@@ -135,7 +135,7 @@ type host struct {
 	eng       Engine
 	scan      *warpScan // a search for a WARP address that runs (warpscan.go)
 	timer     *time.Timer
-	logs      []string
+	logs      []api.LogLine
 	warns     []string
 	err       string
 	closed    bool

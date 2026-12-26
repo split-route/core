@@ -168,7 +168,7 @@ func (l *trafficLog) load(path string) {
 	}
 }
 
-// save writes the buckets to the file when they changed: to a temporary file, then renamed over it, so a crash leaves the old one.
+// save writes the buckets to the file when they changed.
 func (l *trafficLog) save() {
 	l.mu.Lock()
 	if l.path == "" || !l.dirty {
@@ -183,20 +183,28 @@ func (l *trafficLog) save() {
 	l.dirty = false
 	l.mu.Unlock()
 	sort.Slice(out, func(i, j int) bool { return out[i].Bucket < out[j].Bucket })
-	b, err := json.Marshal(out)
-	if err == nil {
-		tmp := path + ".tmp"
-		if err = os.MkdirAll(filepath.Dir(path), 0o700); err == nil {
-			if err = os.WriteFile(tmp, b, 0o600); err == nil {
-				err = os.Rename(tmp, path)
-			}
-		}
-	}
+	err := writeJSON(path, out)
 	if err != nil { // written again at the next save
 		l.mu.Lock()
 		l.dirty = true
 		l.mu.Unlock()
 	}
+}
+
+// writeJSON writes v to a temporary file only this user can read, then renames it over path, so a crash leaves the old one.
+func writeJSON(path string, v any) error {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return err
+	}
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, b, 0o600); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
 }
 
 // prune forgets what is older than the 92 days.
@@ -216,15 +224,25 @@ func (l *trafficLog) prune(now time.Time) {
 func (a *Supervisor) recordTraffic(ctx context.Context) {
 	tick := time.NewTicker(time.Second)
 	defer tick.Stop()
-	pruned, saved := time.Now(), time.Now()
+	pruned, saved, usageSaved := time.Now(), time.Now(), time.Now()
 	for {
 		select {
 		case <-ctx.Done():
 			a.traffic.save()
+			a.usage.save()
 			return
 		case now := <-tick.C:
 			if st, ok := a.host.engineStats(); ok {
 				a.traffic.add(now, st, a.host.connectedSince())
+			}
+			if from, on := a.usage.sampledTo(); on {
+				if conns, ok := a.host.connections(from); ok {
+					a.usage.add(now, conns)
+				}
+			}
+			if now.Sub(usageSaved) >= usageSaveEvery {
+				a.usage.save()
+				usageSaved = now
 			}
 			if now.Sub(saved) >= trafficSaveEvery {
 				a.traffic.save()
@@ -232,6 +250,7 @@ func (a *Supervisor) recordTraffic(ctx context.Context) {
 			}
 			if now.Sub(pruned) > time.Hour {
 				a.traffic.prune(now)
+				a.usage.prune(now)
 				pruned = now
 			}
 		}
