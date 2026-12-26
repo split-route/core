@@ -75,7 +75,13 @@ func TestConnections(t *testing.T) {
 	_, _ = io.Copy(io.Discard, resp.Body)
 	resp.Body.Close()
 
-	cs, running := e.Connections(time.Time{})
+	// The answer can be here before what was sent for it is counted.
+	var cs []status.Connection
+	var running bool
+	waitFor(t, "the request to be counted", func() bool {
+		cs, running = e.Connections(time.Time{})
+		return len(cs) != 1 || cs[0].Up > 0 && cs[0].Down > 0
+	})
 	if !running || len(cs) != 1 {
 		t.Fatalf("running %v, connections %+v", running, cs)
 	}
