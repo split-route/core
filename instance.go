@@ -53,6 +53,7 @@ type Instance struct {
 	guardHold, guardRelease func()                  // see SetRestartGuard
 	dnsRouter               adapter.DNSRouter       // to drop its cache when the resolver changes
 	pool                    *poolState              // the pool outbound's settings (pool_outbound.go); nil while stopped
+	asked                   map[string]bool         // the tunnels that asked for more than a sign-in (a one-time code)
 	dialFail                func(id string)         // told when a connection fails through a pool member; kept across restarts
 	dns                     *dnsSettings            // the resolver the tunnels use, swapped live (see dns_live.go); nil while stopped
 	modes                   *clashmode.Manager      // the run-time mode (Config.Mode); nil while stopped
@@ -357,6 +358,9 @@ func (e *Instance) selectDefault(inst *box.Box, cfg config.Config) error {
 // watch turns a session endpoint's status into the tunnel's state until ctx ends.
 func (e *Instance) watch(ctx context.Context, id string, ep session) {
 	defer e.wg.Done()
+	// OpenVPN announces a session that connects, not one that is lost: without this it would read as connected until it is back.
+	poll := time.NewTicker(time.Second)
+	defer poll.Stop()
 	cancelled := "" // the browser challenge already given up, so it is cancelled once
 	for {
 		updated := ep.updated() // before the read, so no update is missed
@@ -370,6 +374,7 @@ func (e *Instance) watch(ctx context.Context, id string, ep session) {
 		case <-ctx.Done():
 			return
 		case <-updated:
+		case <-poll.C:
 		}
 	}
 }
@@ -380,6 +385,12 @@ func (e *Instance) setStatus(id string, st status.TunnelStatus) {
 	if old == nil || !e.running { // stopped meanwhile
 		e.mu.Unlock()
 		return
+	}
+	if c := st.Challenge; c != nil && c.Kind != "credentials" {
+		if e.asked == nil {
+			e.asked = map[string]bool{}
+		}
+		e.asked[id] = true
 	}
 	if reflect.DeepEqual(*old, st) {
 		e.mu.Unlock()
@@ -834,6 +845,56 @@ func (e *Instance) AnswerChallenge(tunnelID string, r status.ChallengeResponse) 
 		return fmt.Errorf("tunnel %q has no pending challenge", tunnelID)
 	}
 	return ep.answer(id, r)
+}
+
+// Reconnect makes tunnel id connect to its server again: a session starts over, WireGuard gets a new socket and handshake. Not one that
+// asked for a one-time code: it would ask again.
+func (e *Instance) Reconnect(id string) {
+	if ep := e.endpointOf(id); ep != nil {
+		restartEndpoint(ep)
+	}
+}
+
+// Pause makes a session stop trying to connect, or connect at once: its own retries grow apart while there is no internet.
+func (e *Instance) Pause(id string, paused bool) {
+	ep := e.endpointOf(id)
+	if k, ok := ep.(interface{ SetKeepIdleConnections(bool) }); ok && asSession(ep) != nil {
+		k.SetKeepIdleConnections(!paused)
+	}
+}
+
+// ReconnectWarp makes WARP (Config.Warp) connect again.
+func (e *Instance) ReconnectWarp() {
+	e.life.Lock()
+	inst := e.inst
+	e.life.Unlock()
+	if inst == nil {
+		return
+	}
+	if ep, ok := inst.Endpoint().Get(config.WarpTag); ok {
+		restartEndpoint(ep)
+	}
+}
+
+func restartEndpoint(ep adapter.Endpoint) {
+	if l, ok := ep.(adapter.InterfaceUpdateListener); ok {
+		l.InterfaceUpdated(context.Background())
+	}
+}
+
+// endpointOf is tunnel id's endpoint, nil when it has none or asked for a one-time code.
+func (e *Instance) endpointOf(id string) adapter.Endpoint {
+	e.life.Lock()
+	inst := e.inst
+	e.life.Unlock()
+	e.mu.Lock()
+	asked := e.asked[id]
+	e.mu.Unlock()
+	if inst == nil || asked {
+		return nil
+	}
+	ep, _ := inst.Endpoint().Get(config.TunnelTag(id))
+	return ep
 }
 
 // CancelChallenge gives up on the pending challenge, which stops the tunnel's client.

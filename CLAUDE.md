@@ -41,7 +41,7 @@ never rewritten from scratch (the tests carry the security rules).
   still runs `TestInstanceReloadsRuleSetsInPlace` without `-race`: drop that exception once the test passes under `-race` on both
   runners.
 - sing-box v1.14.8 `clashmode.Manager.SetMode` writes the mode without a lock while routing and DNS rules read it.
-  `TestAFailedConnectionNamesTheSelectedTunnel`, `TestAPoolsConnectionsHaveTheirServer`, `TestWarpAfterAPoolGoesThroughOneKnownServer`, `TestSelectSwitchesWithoutRestarting`, `TestReloadSwitchesTheFinalRouteWithoutRestarting` and
+  `TestAFailedConnectionNamesTheSelectedTunnel`, `TestAPoolsConnectionsHaveTheirServer`, `TestWarpAfterAPoolGoesThroughOneKnownServer`, `TestAnOpenVPNSessionReconnectsWhenTold`, `TestSelectSwitchesWithoutRestarting`, `TestReloadSwitchesTheFinalRouteWithoutRestarting` and
   `TestModeSwitchesTheFinalResolverLive` fail under `-race` for this reason only. They pass without it. Not fixed upstream yet.
 - sing-box v1.15.0-beta.4 starts a WireGuard endpoint before `dns.Client.Start` has run, so the lookup of its server reads the client's
   cache settings while they are written. `TestInstanceStartsWithWarpAroundEveryProtocol` fails under `-race` for this reason only.

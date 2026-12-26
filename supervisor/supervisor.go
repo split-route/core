@@ -96,6 +96,7 @@ type Supervisor struct {
 	exits    *exitsCtl   // where each server's own traffic leaves (exits.go)
 	workDir  string      // the engine's files; the CDN list refreshed from the network is kept here
 	warp     *warpCheck  // whether WARP carries traffic (warpcheck.go)
+	link     *linkCheck  // whether the default tunnel does, for the real VPNs (linkcheck.go)
 	latency  *latencyCtl // the default tunnel's latency, measured on a schedule (latency.go)
 	bootID   string      // new for every run: the app sends its snapshot when this changes
 
@@ -158,6 +159,8 @@ func New(c Config) (*Supervisor, error) {
 	s.workDir = c.WorkDir
 	s.latency = newLatencyCtl(latencyMeasurer{s})
 	s.warp = newWarpCheck(s)
+	s.link = newLinkCheck(linkMeasurer{latencyMeasurer{s}})
+	s.link.moved = s.warp.kick
 	s.exit = newExitCtl(exitMeasurer{s})
 	s.exits = newExitsCtl(s.lookupVia)
 	s.exits.load(filepath.Join(c.WorkDir, "exits.json"))
@@ -166,6 +169,7 @@ func New(c Config) (*Supervisor, error) {
 	h.dialFail = func(id string) {
 		s.auto.memberFailed(id) // auto select tests it and moves
 		s.latency.failed(id)    // no auto select: measured, and the person is told when it is down
+		s.link.failed(id)       // a VPN: checked, and connected again when it is dead
 	}
 	return s, nil
 }
@@ -177,6 +181,7 @@ func (a *Supervisor) Status() api.Status {
 	running, connected, warns, herr := a.host.engineStatus()
 	s.Running, s.Connected, s.Error = running, connected, herr
 	s.Tunnels = a.host.tunnelStatuses()
+	a.link.apply(s.Tunnels)
 	if t := a.host.connectedSince(); !t.IsZero() {
 		s.ConnectedSince = t.UnixMilli()
 	}
@@ -240,6 +245,7 @@ func (a *Supervisor) Run(ctx context.Context) error {
 	go a.auto.run(ctx)
 	go a.latency.loop(ctx)
 	go a.warp.loop(ctx)
+	go a.link.loop(ctx)
 	go a.exit.loop(ctx)
 	a.restored.Do(a.ks.Restore)
 	if a.host.sysDNS != nil {
