@@ -6,8 +6,10 @@ import (
 	"net"
 	"net/http"
 	"testing"
+	"time"
 
 	"github.com/split-route/core/speedtest"
+	"github.com/split-route/core/status"
 	"github.com/split-route/core/supervisor/api"
 )
 
@@ -40,6 +42,50 @@ func TestSpeedTestGoesThroughTheDefaultTunnelAndRunsAlone(t *testing.T) {
 	a.host.eng = nil
 	if err := a.SpeedTest(context.Background(), func(api.SpeedResult) {}); err == nil {
 		t.Error("the VPN is on with no engine yet: it must not measure the direct line and call it the VPN's")
+	}
+}
+
+type countingEngine struct {
+	*fakeEngine
+	counted []string
+}
+
+func (e *countingEngine) Dial(context.Context, string, string, string) (net.Conn, error) {
+	c, far := net.Pipe()
+	far.Close()
+	return c, nil
+}
+
+func (e *countingEngine) CountTest(c net.Conn, id, addr string) net.Conn {
+	e.counted = append(e.counted, id+" "+addr)
+	return c
+}
+
+func (e *countingEngine) SpeedTests() []status.Connection {
+	return []status.Connection{{ID: "x", App: status.SpeedTests, Host: "speed.example.com", Tunnel: "t1", Down: 5}}
+}
+
+func TestSpeedTestIsCountedForItsServer(t *testing.T) {
+	e := &countingEngine{fakeEngine: &fakeEngine{}}
+	a := &Supervisor{host: &host{eng: e, vpnOn: true, selected: "t1", testStop: context.Background()}}
+	_ = a.speedTest(context.Background(), func(d speedtest.Dial) speedtest.Test {
+		if c, err := d(context.Background(), "tcp", "speed.example.com:443"); err == nil {
+			c.Close()
+		}
+		return speedtest.Test{Dial: d}
+	}, func(api.SpeedResult) {})
+	if len(e.counted) == 0 || e.counted[0] != "t1 speed.example.com:443" {
+		t.Errorf("counted %v", e.counted)
+	}
+	l := newUsageLog("")
+	now := time.Now()
+	l.set(true, now)
+	conns := a.host.speedTests()
+	conns[0].Started = now
+	l.add(now, conns)
+	want := api.UsageKey{Slot: usageSlot(now), App: status.SpeedTests, Site: "example.com", Tunnel: "t1"}
+	if got, _ := l.from(0); len(got) != 1 || got[0].UsageKey != want || got[0].Down != 5 {
+		t.Errorf("%+v", got)
 	}
 }
 

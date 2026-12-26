@@ -248,7 +248,7 @@ func (e *Instance) start() error {
 		e.modes, e.flows, e.dns, e.dnsRouter = nil, nil, nil, nil
 		return err
 	}
-	e.conns = newConnections(e.flows, inst.Router().Rules(), origins)
+	e.conns = newConnections(e.flows, inst.Router().Rules(), origins, e.pool)
 	wctx, cancel := context.WithCancel(context.Background())
 	e.inst, e.cancel, e.built, e.stats, e.end, started = inst, cancel, built, tracker, end, true
 	if tracker != nil {
@@ -516,8 +516,35 @@ func (e *Instance) OnDialFail(fn func(id string)) {
 	}
 }
 
+// CountTest makes conn, which a speed test opened with Dial through tunnel id ("" is a pool) to addr, count in Stats and SpeedTests.
+func (e *Instance) CountTest(conn net.Conn, id, addr string) net.Conn {
+	e.life.Lock()
+	t := e.stats
+	e.life.Unlock()
+	if t == nil {
+		return conn
+	}
+	if c, ok := conn.(pooledConn); ok && id == "" {
+		id = c.tunnel
+	}
+	return t.countTest(conn, id, addr)
+}
+
+// SpeedTests is what speed tests carried since the engine started, as connections of the program status.SpeedTests: one for each
+// server and host. They are not in Connections.
+func (e *Instance) SpeedTests() []status.Connection {
+	e.life.Lock()
+	t := e.stats
+	e.life.Unlock()
+	if t == nil {
+		return nil
+	}
+	return t.speedTests()
+}
+
 // Carried is every byte the engine has carried since it started, direct or not, or false while it does not count. Unlike Stats it
-// changes nothing: it can be read as often as wanted.
+// changes nothing: it can be read as often as wanted. Speed tests are left out:
+// auto select makes them, and would never find the line idle.
 func (e *Instance) Carried() (int64, bool) {
 	e.life.Lock()
 	t := e.stats
@@ -619,7 +646,7 @@ func (e *Instance) FetchVia(ctx context.Context, id, link string, max int64) ([]
 }
 
 func (e *Instance) fetch(ctx context.Context, id, link string, max int64) ([]byte, error) {
-	resp, err := e.get(ctx, id, link)
+	resp, err := e.get(ctx, id, link, false)
 	if err != nil {
 		return nil, err
 	}
@@ -642,7 +669,7 @@ func (e *Instance) Speed(ctx context.Context, id, link string, long time.Duratio
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	resp, err := e.get(ctx, id, link)
+	resp, err := e.get(ctx, id, link, true)
 	if err != nil {
 		return 0, err
 	}
@@ -676,7 +703,32 @@ func (e *Instance) Dial(ctx context.Context, id, network, addr string) (net.Conn
 	if err != nil {
 		return nil, err
 	}
-	return ob.DialContext(ctx, network, M.ParseSocksaddr(addr))
+	if id != "" {
+		return ob.DialContext(ctx, network, M.ParseSocksaddr(addr))
+	}
+	ctx, md := adapter.ExtendContext(ctx)
+	md.OutboundChain = []adapter.Outbound{ob}
+	c, err := ob.DialContext(ctx, network, M.ParseSocksaddr(addr))
+	if err != nil {
+		return nil, err
+	}
+	e.life.Lock()
+	p := e.pool
+	e.life.Unlock()
+	t := p.tunnel(md.OutboundChain)
+	if ob.Tag() == config.WarpTag {
+		t = p.warpTunnel()
+	}
+	if t != "" {
+		c = pooledConn{c, t}
+	}
+	return c, nil
+}
+
+// pooledConn is a connection that the pool gave to tunnel.
+type pooledConn struct {
+	net.Conn
+	tunnel string
 }
 
 // DialWarp opens a connection through Cloudflare WARP (Config.Warp), wherever it is. addr must be an IP address and port.
@@ -719,7 +771,7 @@ func (e *Instance) outbound(id string) (adapter.Outbound, error) {
 }
 
 // get makes one HTTPS GET to link through tunnel id ("" is the selected one). The caller closes the body, which ends the connection.
-func (e *Instance) get(ctx context.Context, id, link string) (*http.Response, error) {
+func (e *Instance) get(ctx context.Context, id, link string, speedTest bool) (*http.Response, error) {
 	u, err := url.Parse(link)
 	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil {
 		return nil, errors.New("the address must be an https address")
@@ -730,7 +782,11 @@ func (e *Instance) get(ctx context.Context, id, link string) (*http.Response, er
 	}
 	client := &http.Client{Transport: &http.Transport{
 		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
-			return ob.DialContext(ctx, network, M.ParseSocksaddr(addr))
+			c, err := ob.DialContext(ctx, network, M.ParseSocksaddr(addr))
+			if err == nil && speedTest {
+				c = e.CountTest(c, id, addr)
+			}
+			return c, err
 		},
 		TLSHandshakeTimeout: 10 * time.Second,
 		DisableKeepAlives:   true,

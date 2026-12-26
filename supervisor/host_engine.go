@@ -153,6 +153,17 @@ func (h *host) connections(closedSince time.Time) ([]status.Connection, bool) {
 	return nil, false
 }
 
+// speedTests are the engine's (see core's Instance.SpeedTests).
+func (h *host) speedTests() []status.Connection {
+	h.mu.Lock()
+	eng := h.eng
+	h.mu.Unlock()
+	if c, ok := eng.(interface{ SpeedTests() []status.Connection }); ok {
+		return c.SpeedTests()
+	}
+	return nil
+}
+
 func (h *host) blocked(since time.Time) []status.Blocked {
 	h.mu.Lock()
 	eng := h.eng

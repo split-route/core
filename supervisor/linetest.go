@@ -22,6 +22,11 @@ type dialer interface {
 	Dial(ctx context.Context, id, network, addr string) (net.Conn, error)
 }
 
+// testCounter is an engine that counts what a speed test moves (core's Instance does).
+type testCounter interface {
+	CountTest(conn net.Conn, id, addr string) net.Conn
+}
+
 // SpeedTest measures the line through the default tunnel, whatever the rules say of the test server; with the VPN off, without one.
 func (a *Supervisor) SpeedTest(ctx context.Context, emit func(api.SpeedResult)) error {
 	return a.speedTest(ctx, speedtest.New, emit)
@@ -54,7 +59,11 @@ func (a *Supervisor) speedTest(ctx context.Context, test func(speedtest.Dial) sp
 		}
 		// The tunnel is fixed for the whole test: Auto moving to another one halfway would mix two servers in one number.
 		dial = func(ctx context.Context, network, addr string) (net.Conn, error) {
-			return d.Dial(ctx, through, network, addr)
+			c, err := d.Dial(ctx, through, network, addr)
+			if t, ok := eng.(testCounter); ok && err == nil {
+				c = t.CountTest(c, id, addr)
+			}
+			return c, err
 		}
 		// The VPN turning off ends it.
 		var cancel context.CancelFunc

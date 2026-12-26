@@ -4,6 +4,10 @@ import (
 	"context"
 	"errors"
 	"net"
+	"runtime"
+	"sync"
+	"sync/atomic"
+	"weak"
 
 	"github.com/sagernet/sing-box/adapter"
 	"github.com/sagernet/sing-box/adapter/outbound"
@@ -25,6 +29,50 @@ const poolType = "splitroute-pool"
 // poolState is what the running engine's pool outbound reads: the picker, and the outbounds it picks from.
 type poolState struct {
 	picker *pool.Picker
+	used   sync.Map     // connKey → the ID of the tunnel that carries the connection
+	warp   atomic.Value // the ID of the tunnel that carries WARP's own connection, and so everything inside it
+}
+
+// connKey tells a connection from the others: sing-box makes a chain of outbounds for each, and both what it tracks of the connection and
+// the context it dials with have that same one. Weak, so that an entry lives as long as the connection is listed.
+type connKey = weak.Pointer[adapter.Outbound]
+
+func (s *poolState) note(ctx context.Context, id string) {
+	md := adapter.ContextFrom(ctx)
+	if md == nil {
+		return
+	}
+	if md.Outbound == config.WarpTag { // sing-box names the one that dials for itself
+		s.warp.Store(id)
+		return
+	}
+	if len(md.OutboundChain) == 0 {
+		return
+	}
+	first := &md.OutboundChain[0]
+	k := weak.Make(first)
+	if _, had := s.used.Swap(k, id); !had {
+		runtime.AddCleanup(first, func(k connKey) { s.used.Delete(k) }, k)
+	}
+}
+
+// warpTunnel is the one that carries WARP when that comes after the pool; empty while WARP has not connected.
+func (s *poolState) warpTunnel() string {
+	if s == nil {
+		return ""
+	}
+	t, _ := s.warp.Load().(string)
+	return t
+}
+
+// tunnel is the one that carries the connection with this chain; empty while it is not dialed.
+func (s *poolState) tunnel(chain []adapter.Outbound) string {
+	if s == nil || len(chain) == 0 {
+		return ""
+	}
+	id, _ := s.used.Load(weak.Make(&chain[0]))
+	t, _ := id.(string)
+	return t
 }
 
 type poolOptions struct {
@@ -101,6 +149,7 @@ func (p *poolOutbound) DialContext(ctx context.Context, network string, d M.Sock
 		c, err := ob.DialContext(ctx, network, d)
 		if err == nil {
 			p.state.picker.Used(k, id)
+			p.state.note(ctx, id)
 			return c, nil
 		}
 		if ctx.Err() != nil {
@@ -123,6 +172,7 @@ func (p *poolOutbound) ListenPacket(ctx context.Context, d M.Socksaddr) (net.Pac
 		c, err := ob.ListenPacket(ctx, d)
 		if err == nil {
 			p.state.picker.Used(k, id)
+			p.state.note(ctx, id)
 			return c, nil
 		}
 		if ctx.Err() != nil {

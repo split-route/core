@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"io"
 	"net"
 	"testing"
 	"time"
@@ -138,4 +139,39 @@ func TestADisabledTrackerCostsNothing(t *testing.T) {
 		t.Errorf("%+v", s)
 	}
 	tr.setEnabled(false)
+}
+
+// A speed test's data is real use, but not the line's peak, nor a sign that somebody uses it (auto select's own tests would keep it awake).
+func TestASpeedTestCountsInTheTotalsButIsNoPeakAndNoActivity(t *testing.T) {
+	tr := newStatsTracker()
+	e := &Instance{stats: tr}
+	far, near := net.Pipe()
+	defer far.Close()
+	if e.CountTest(near, "t1", "speed.example.com:443") != near {
+		t.Error("counted while nothing is recorded")
+	}
+	tr.setEnabled(true)
+	defer tr.setEnabled(false)
+	c := e.CountTest(near, "t1", "speed.example.com:443")
+	go func() {
+		_, _ = far.Write(make([]byte, 4000))
+		_, _ = io.CopyN(io.Discard, far, 30)
+	}()
+	if _, err := io.ReadFull(c, make([]byte, 4000)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Write(make([]byte, 30)); err != nil {
+		t.Fatal(err)
+	}
+	tr.sample()
+	if s, _ := e.Stats(); s.ProxyDown != 4000 || s.ProxyUp != 30 || s.DirectDown != 0 || s.PeakDown != 0 || s.PeakUp != 0 {
+		t.Errorf("%+v", s)
+	}
+	if n, ok := e.Carried(); !ok || n != 0 {
+		t.Errorf("carried %d %v", n, ok)
+	}
+	l := e.SpeedTests()
+	if len(l) != 1 || l[0].App != status.SpeedTests || l[0].Host != "speed.example.com" || l[0].Tunnel != "t1" || l[0].Pooled || l[0].Down != 4000 || l[0].Up != 30 {
+		t.Errorf("%+v", l)
+	}
 }

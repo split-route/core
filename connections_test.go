@@ -24,7 +24,7 @@ import (
 
 // Android names a package where a desktop has a program's path.
 func TestConnectionAppIsThePathOrThePackage(t *testing.T) {
-	c := newConnections(nil, nil, nil)
+	c := newConnections(nil, nil, nil, nil)
 	for want, owner := range map[string]*adapter.ConnectionOwner{
 		"/usr/bin/curl":       {ProcessPaths: []string{"/usr/bin/curl"}},
 		"org.example.browser": {UserId: -1, PackageNames: []string{"org.example.browser"}},

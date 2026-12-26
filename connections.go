@@ -16,6 +16,7 @@ import (
 type connections struct {
 	flows   *trafficcontrol.Manager
 	origins map[adapter.Rule]config.RuleOrigin
+	pool    *poolState
 }
 
 // programOf is what names a program: its path, or on Android its package.
@@ -29,8 +30,8 @@ func programOf(o *adapter.ConnectionOwner) string {
 	return ""
 }
 
-func newConnections(flows *trafficcontrol.Manager, rules []adapter.Rule, origins []config.RuleOrigin) *connections {
-	c := &connections{flows: flows, origins: map[adapter.Rule]config.RuleOrigin{}}
+func newConnections(flows *trafficcontrol.Manager, rules []adapter.Rule, origins []config.RuleOrigin, p *poolState) *connections {
+	c := &connections{flows: flows, pool: p, origins: map[adapter.Rule]config.RuleOrigin{}}
 	for i, r := range rules {
 		if i < len(origins) {
 			c.origins[r] = origins[i]
@@ -88,7 +89,8 @@ func (c *connections) describe(m *trafficcontrol.TrackerMetadata, listName func(
 	case directTag:
 		s.Direct = true
 	case config.PoolTag:
-		s.Pooled = true
+		s.Tunnel = c.pool.tunnel(md.OutboundChain)
+		s.Pooled = s.Tunnel == ""
 	default:
 		s.Tunnel = config.TunnelID(m.Outbound)
 	}
@@ -102,7 +104,7 @@ func (c *connections) describe(m *trafficcontrol.TrackerMetadata, listName func(
 // reports false while the engine is stopped; a restart forgets the ones before it.
 func (e *Instance) Connections(closedSince time.Time) ([]status.Connection, bool) {
 	e.life.Lock()
-	c, cfg := e.conns, e.cfg
+	c, cfg, p := e.conns, e.cfg, e.pool
 	e.life.Unlock()
 	if c == nil {
 		return nil, false
@@ -114,9 +116,10 @@ func (e *Instance) Connections(closedSince time.Time) ([]status.Connection, bool
 	out := c.list(closedSince, func(id string) string { return names[id] })
 	for i := range out {
 		if out[i].Tunnel == config.WarpTag { // in WARP, which goes through whatever carries the default route now
-			out[i].Tunnel, out[i].Pooled = "", cfg.Pool != nil
-			if !out[i].Pooled {
-				out[i].Tunnel = cfg.DefaultID()
+			out[i].Tunnel = cfg.DefaultID()
+			if cfg.Pool != nil {
+				out[i].Tunnel = p.warpTunnel()
+				out[i].Pooled = out[i].Tunnel == ""
 			}
 		}
 	}

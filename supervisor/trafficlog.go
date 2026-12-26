@@ -237,7 +237,7 @@ func (a *Supervisor) recordTraffic(ctx context.Context) {
 			}
 			if from, on := a.usage.sampledTo(); on {
 				if conns, ok := a.host.connections(from); ok {
-					a.usage.add(now, conns)
+					a.usage.add(now, append(conns, a.host.speedTests()...))
 				}
 			}
 			if now.Sub(usageSaved) >= usageSaveEvery {

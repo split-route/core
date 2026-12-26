@@ -2,6 +2,9 @@ package status
 
 import "time"
 
+// SpeedTests stands in Connection.App for the speed tests the service itself makes (core's Instance.SpeedTests).
+const SpeedTests = ":speed-tests"
+
 // Connection is one connection the engine carries, or carried. One that a rule refused never becomes one (see [Blocked]).
 type Connection struct {
 	ID      string
@@ -17,7 +20,7 @@ type Connection struct {
 	Rule, List string
 	Direct     bool   // it went straight out
 	Tunnel     string // the ID of the tunnel it went through; empty when direct, or when Pooled
-	Pooled     bool   // it went through auto select's set of servers, which one is not known
+	Pooled     bool   // it goes through auto select's set of servers, and which one is not known: it is not dialed yet
 
 	Up, Down int64
 	Started  time.Time

@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"fmt"
 	"net"
 	"sync"
 	"sync/atomic"
@@ -29,6 +30,16 @@ type statsTracker struct {
 	proxyDown, proxyUp   atomic.Int64
 	peakDown, peakUp     atomic.Int64
 	lastDown, lastUp     int64 // the totals at the previous sample (the sampler's own)
+	testMu               sync.Mutex
+	tests                map[testKey]*testCount // speed tests, which go around the router; kept apart so they are neither a peak nor activity (see Carried)
+}
+
+// testKey is the server a speed test went through ("" for a pool) and the host it measured with.
+type testKey struct{ tunnel, host string }
+
+type testCount struct {
+	started  time.Time
+	up, down atomic.Int64
 }
 
 var _ adapter.ConnectionTracker = (*statsTracker)(nil)
@@ -96,6 +107,43 @@ func (f *statsFlow) CountReverse(n int)            { f.down.Add(int64(n)) }
 func (f *statsFlow) FlowEstablished()              {}
 func (f *statsFlow) CloseFlow(tun.FlowCloseReason) {}
 
+// countTest counts what a speed test's own connection to addr, opened through tunnel, carries.
+func (t *statsTracker) countTest(conn net.Conn, tunnel, addr string) net.Conn {
+	if !t.enabled.Load() {
+		return conn
+	}
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		host = addr
+	}
+	t.testMu.Lock()
+	defer t.testMu.Unlock()
+	k := testKey{tunnel, host}
+	n := t.tests[k]
+	if n == nil {
+		if t.tests == nil {
+			t.tests = map[testKey]*testCount{}
+		}
+		n = &testCount{started: time.Now()}
+		t.tests[k] = n
+	}
+	return bufio.NewInt64CounterConn(conn, []*atomic.Int64{&n.down}, []*atomic.Int64{&n.up})
+}
+
+// speedTests are the counters of countTest, each as one connection that never closes.
+func (t *statsTracker) speedTests() []status.Connection {
+	t.testMu.Lock()
+	defer t.testMu.Unlock()
+	out := make([]status.Connection, 0, len(t.tests))
+	for k, n := range t.tests {
+		out = append(out, status.Connection{
+			ID:  fmt.Sprintf("%s %d %s %s", status.SpeedTests, t.since.UnixNano(), k.tunnel, k.host), // a restarted engine counts from zero
+			App: status.SpeedTests, Host: k.host, Tunnel: k.tunnel, Pooled: k.tunnel == "", Started: n.started, Up: n.up.Load(), Down: n.down.Load(),
+		})
+	}
+	return out
+}
+
 // sample compares the totals with the previous call's, so the most bytes in one second is kept. It runs once a second.
 func (t *statsTracker) sample() {
 	down := t.directDown.Load() + t.proxyDown.Load()
@@ -129,9 +177,13 @@ func (t *statsTracker) run(ctx context.Context) {
 }
 
 func (t *statsTracker) snapshot() status.Stats {
+	var testDown, testUp int64
+	for _, c := range t.speedTests() {
+		testDown, testUp = testDown+c.Down, testUp+c.Up
+	}
 	return status.Stats{
 		Since:      t.since,
-		DirectDown: t.directDown.Load(), DirectUp: t.directUp.Load(), ProxyDown: t.proxyDown.Load(), ProxyUp: t.proxyUp.Load(),
+		DirectDown: t.directDown.Load(), DirectUp: t.directUp.Load(), ProxyDown: t.proxyDown.Load() + testDown, ProxyUp: t.proxyUp.Load() + testUp,
 		PeakDown: t.peakDown.Swap(0), PeakUp: t.peakUp.Swap(0),
 	}
 }

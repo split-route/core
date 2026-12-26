@@ -866,7 +866,8 @@ const UsageSlotSeconds = 1800
 // UsageOtherSites stands for the sites of a slot so old that they were folded together.
 const UsageOtherSites = "*"
 
-// UsageKey is whose traffic an entry counts. Slot is seconds since 1970 divided by [UsageSlotSeconds]. App is as in status.Connection; Site
+// UsageKey is whose traffic an entry counts. Slot is seconds since 1970 divided by [UsageSlotSeconds]. App is as in status.Connection, or
+// status.SpeedTests; Site
 // is a main domain, or the address when there was no name; empty for the addresses over the limit of one program (and, in an older service,
 // for all of them). Exactly one of Direct, Pooled and Tunnel is set.
 type UsageKey struct {
