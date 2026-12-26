@@ -55,6 +55,72 @@ func TestUsageCountsEachByteOnceByAppSiteAndServer(t *testing.T) {
 	}
 }
 
+func TestUsageHasTheAddressOfWhatHasNoName(t *testing.T) {
+	l := newUsageLog("")
+	t0 := at(1800 * 1000)
+	l.set(true, t0)
+	conn := func(id, app, host, address string) status.Connection {
+		c := usageConn(id, app, host, "de", t0, 0, 1)
+		c.Address = address
+		return c
+	}
+	l.add(t0, []status.Connection{
+		conn("1", "/a", "www.example.com", "192.0.2.1"),
+		conn("2", "/a", "", "192.0.2.2"),
+		conn("3", "/a", "192.0.2.2", ""),
+		conn("4", "/a", "", "::ffff:192.0.2.2"),
+		conn("5", "/a", "", "2001:db8::1"),
+		conn("6", "/a", "", ""),
+	})
+	want := map[string]int64{"example.com": 1, "192.0.2.2": 3, "2001:db8::1": 1, "": 1}
+	got := map[string]int64{}
+	for k, b := range usageOf(t, l, 0) {
+		got[k.Site] = b[1]
+	}
+	if fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Errorf("got  %v\nwant %v", got, want)
+	}
+}
+
+func TestUsageKeepsOnlySoManyAddressesOfAProgram(t *testing.T) {
+	l := newUsageLog("")
+	t0 := at(1800 * 1000)
+	l.set(true, t0)
+	var conns []status.Connection
+	for i := range usageMaxAddrs + 50 {
+		c := usageConn(fmt.Sprint(i), "/torrent", "", "de", t0, 0, 1)
+		c.Address = fmt.Sprintf("192.0.%d.%d", i/200, i%200)
+		conns = append(conns, c)
+	}
+	other := usageConn("other", "/b", "", "de", t0, 0, 1)
+	other.Address = "192.0.2.9"
+	l.add(t0, append(conns, other))
+	for i := range conns {
+		conns[i].Down++ // the ones that have their address keep it
+	}
+	l.add(t0.Add(time.Second), conns)
+	sites := map[string]int{}
+	var rest, sum int64
+	for k, b := range usageOf(t, l, 0) {
+		sites[k.App]++
+		sum += b[1]
+		if k.Site == "" {
+			rest += b[1]
+		}
+	}
+	if sites["/torrent"] != usageMaxAddrs+1 || sites["/b"] != 1 || rest != 100 || sum != 2*(usageMaxAddrs+50)+1 {
+		t.Errorf("sites %v, without an address %d, in all %d", sites, rest, sum)
+	}
+	// The next slot starts over.
+	for i := range conns {
+		conns[i].Down++
+	}
+	l.add(t0.Add(1800*time.Second), conns)
+	if got := usageOf(t, l, 1001); len(got) != usageMaxAddrs+1 {
+		t.Errorf("the next slot has %d", len(got))
+	}
+}
+
 func TestUsageIsOffByDefaultAndDeletedWhenTurnedOff(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "work", "usage-log.json")
 	l := newUsageLog(path)

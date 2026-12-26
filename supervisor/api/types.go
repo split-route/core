@@ -867,7 +867,8 @@ const UsageSlotSeconds = 1800
 const UsageOtherSites = "*"
 
 // UsageKey is whose traffic an entry counts. Slot is seconds since 1970 divided by [UsageSlotSeconds]. App is as in status.Connection; Site
-// is a main domain, empty when only the address was known. Exactly one of Direct, Pooled and Tunnel is set.
+// is a main domain, or the address when there was no name; empty for the addresses over the limit of one program (and, in an older service,
+// for all of them). Exactly one of Direct, Pooled and Tunnel is set.
 type UsageKey struct {
 	Slot   int64  `json:"slot"`
 	App    string `json:"app,omitempty"`

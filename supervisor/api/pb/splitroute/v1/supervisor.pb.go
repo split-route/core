@@ -3859,7 +3859,7 @@ type UsageEntry struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Slot          int64                  `protobuf:"varint,1,opt,name=slot,proto3" json:"slot,omitempty"` // seconds since 1970 divided by 1800
 	App           string                 `protobuf:"bytes,2,opt,name=app,proto3" json:"app,omitempty"`    // as in Connection
-	Site          string                 `protobuf:"bytes,3,opt,name=site,proto3" json:"site,omitempty"`  // the main domain; empty: only the address was known; "*": sites folded together
+	Site          string                 `protobuf:"bytes,3,opt,name=site,proto3" json:"site,omitempty"`  // the main domain, or the address of what has no name; empty: one address too many to keep; "*": sites folded together
 	Direct        bool                   `protobuf:"varint,4,opt,name=direct,proto3" json:"direct,omitempty"`
 	Pooled        bool                   `protobuf:"varint,5,opt,name=pooled,proto3" json:"pooled,omitempty"`
 	Tunnel        string                 `protobuf:"bytes,6,opt,name=tunnel,proto3" json:"tunnel,omitempty"`

@@ -461,7 +461,7 @@ message UsageResponse {
 message UsageEntry {
   int64 slot = 1; // seconds since 1970 divided by 1800
   string app = 2; // as in Connection
-  string site = 3; // the main domain; empty: only the address was known; "*": sites folded together
+  string site = 3; // the main domain, or the address of what has no name; empty: one address too many to keep; "*": sites folded together
   bool direct = 4;
   bool pooled = 5;
   string tunnel = 6;

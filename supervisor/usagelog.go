@@ -16,7 +16,7 @@ import (
 )
 
 // The usage log: which program, site and server the traffic belonged to, in half-hour slots. It says which sites were visited, so nothing
-// is recorded unless the snapshot asks for it, only a site's main domain is kept, and turning it off deletes what the service holds.
+// is recorded unless the snapshot asks for it, only a site's main domain is kept (its address when it has no name), and turning it off deletes what the service holds.
 //
 // Like the traffic log it holds only what the app has not fetched, in memory and in a file only the service's user can read
 // (usage-log.json). A killed process loses at most the last few minutes.
@@ -24,6 +24,7 @@ import (
 const (
 	usageSaveEvery = 5 * time.Minute
 	usageMax       = 20_000 // entries: over it the oldest slots give up their sites first
+	usageMaxAddrs  = 100    // of one program in a slot: a torrent client has thousands, and nobody reads them. The rest count without one
 )
 
 type usageBytes struct{ up, down int64 }
@@ -36,6 +37,8 @@ type usageLog struct {
 	last    time.Time             // the last sample
 	seen    map[string]usageBytes // the connections of the last sample, and what was counted of each
 	entries map[api.UsageKey]usageBytes
+	addrs   map[string]int // how many addresses without a name each program has in slot addrsIn
+	addrsIn int64
 	dirty   bool // the entries differ from the file
 }
 
@@ -94,12 +97,38 @@ func (l *usageLog) add(now time.Time, conns []status.Connection) {
 			continue
 		}
 		k := api.UsageKey{Slot: usageSlot(now), App: c.App, Site: siteOf(c.Host), Direct: c.Direct, Pooled: c.Pooled, Tunnel: c.Tunnel}
+		if k.Site == "" {
+			k = l.addressedLocked(k, c)
+		}
 		l.countLocked(k, usageBytes{up, down})
 	}
 	l.seen, l.last = seen, now
 	if len(l.entries) > usageMax {
 		l.shrinkLocked()
 	}
+}
+
+// addressedLocked is k, of a connection without a name, with the address in the name's place while the program has not too many.
+func (l *usageLog) addressedLocked(k api.UsageKey, c *status.Connection) api.UsageKey {
+	ip, err := netip.ParseAddr(c.Address)
+	if err != nil {
+		if ip, err = netip.ParseAddr(c.Host); err != nil {
+			return k
+		}
+	}
+	at := k
+	at.Site = ip.Unmap().WithZone("").String()
+	if _, known := l.entries[at]; known {
+		return at
+	}
+	if l.addrs == nil || l.addrsIn != k.Slot {
+		l.addrs, l.addrsIn = map[string]int{}, k.Slot
+	}
+	if l.addrs[k.App] >= usageMaxAddrs {
+		return k
+	}
+	l.addrs[k.App]++
+	return at
 }
 
 func (l *usageLog) countLocked(k api.UsageKey, b usageBytes) {
