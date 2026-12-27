@@ -521,6 +521,7 @@ message BlockedRequest {
   int64 count = 9; // about how many attempts
   int64 first_ms = 10;
   int64 last_ms = 11;
+  string protocol = 12; // what the traffic was read as (tls, http, quic, ...)
 }
 message Connection {
   string id = 1;

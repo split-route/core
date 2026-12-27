@@ -6,6 +6,7 @@ import (
 	"context"
 	"log"
 	"path/filepath"
+	"runtime"
 	"time"
 
 	core "github.com/split-route/core"
@@ -13,6 +14,7 @@ import (
 	"github.com/split-route/core/platform/killswitch"
 	"github.com/split-route/core/platform/legacy"
 	"github.com/split-route/core/platform/netbind"
+	"github.com/split-route/core/platform/service"
 	"github.com/split-route/core/platform/sysdns"
 	"github.com/split-route/core/supervisor"
 )
@@ -37,12 +39,22 @@ func newApp(stateDir string, f func(config.Config) (supervisor.Engine, error)) (
 		SystemDNS:  sysdns.New(),
 		NewEngine:  f,
 		Cleanup:    a.old.Cleanup,
+		ThreatMark: threatMark(stateDir),
 	})
 	if err != nil {
 		return nil, err
 	}
 	a.Supervisor = s
 	return a, nil
+}
+
+// threatMark is where the installed service on a Mac says that it blocked a threat (the app's launch agent watches it): beside the
+// binary, as only root can read the state folder.
+func threatMark(stateDir string) string {
+	if runtime.GOOS != "darwin" || stateDir != defaultState {
+		return ""
+	}
+	return filepath.Join(filepath.Dir(service.InstalledPath(runtime.GOOS, name)), "threat")
 }
 
 // Restart asks the loop to stop the tunnels and exit. The exit waits a moment so the reply goes out first.

@@ -114,7 +114,7 @@ func ruleSpecFromPB(r *pb.RuleSpec) (config.RuleSpec, error) {
 }
 
 func blockedToPB(b status.Blocked) *pb.BlockedRequest {
-	return &pb.BlockedRequest{Id: b.ID, Network: b.Network, Host: b.Host, Address: b.Address, Port: uint32(b.Port), App: b.App,
+	return &pb.BlockedRequest{Id: b.ID, Network: b.Network, Host: b.Host, Address: b.Address, Port: uint32(b.Port), App: b.App, Protocol: b.Protocol,
 		Rule: b.Rule, List: b.List, Count: b.Count, FirstMs: b.First.UnixMilli(), LastMs: b.Last.UnixMilli()}
 }
 
