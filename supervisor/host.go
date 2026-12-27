@@ -41,6 +41,7 @@ type hostList struct {
 	ID, Name string
 	Action   rules.Action
 	Tunnel   string
+	Threat   bool               // what it refuses is reported as a threat (api.ListSpec.Threat)
 	IPs      bool               // the list holds addresses (config.List.IPs)
 	Binary   bool               // the list is a binary rule-set, not entries
 	Match    *config.RouteMatch // the route rule's own conditions (sniffed protocol, client, IP version); nil for most lists
@@ -76,7 +77,8 @@ type view struct {
 // host runs the core engine for the tunnels the user wants. Rules it keeps,
 // each with a test:
 //
-//   - Credentials stay in memory while a tunnel is wanted.
+//   - Credentials stay in memory while a tunnel is wanted. The snapshot's own copy, which a test of a tunnel that isn't loaded signs in
+//     with (host_beside.go), stays while the VPN is on.
 //   - A tunnel that failed is dropped from the wanted set at once and its
 //     credentials are cleared, so no later reload retries them (retrying bad
 //     credentials locks accounts). The user connects again to try.
@@ -133,7 +135,9 @@ type host struct {
 	views     map[string]*view
 	lists     []hostList
 	eng       Engine
-	scan      *warpScan // a search for a WARP address that runs (warpscan.go)
+	specs     map[string]api.TunnelSpec // every tunnel of the snapshot, sign-ins included, for tests beside the engine; nil while the VPN is off
+	refused   map[string]refusal        // sign-ins a test beside the engine found refused
+	scan      *warpScan                 // a search for a WARP address that runs (warpscan.go)
 	timer     *time.Timer
 	logs      []api.LogLine
 	warns     []string
@@ -186,6 +190,7 @@ func (h *host) setVPN(on bool) {
 			w.options = nil
 		}
 		h.wanted = nil
+		h.specs = nil
 		h.waiting = map[string]string{}
 		for id, v := range h.views {
 			if v.state != api.Failed || v.waiting {

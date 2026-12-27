@@ -146,6 +146,23 @@ func TestApplyTwiceChangesNothing(t *testing.T) {
 	}
 }
 
+// What a list marked threat refused is in the status; another list's, or one that blocks nothing, is not.
+func TestStatusHasTheMarkedListsThreats(t *testing.T) {
+	a, f := testApp(t)
+	list := func(name string, action rules.Action, threat bool) api.ListSpec {
+		return api.ListSpec{Name: name, Action: action, Threat: threat, Entries: []string{name + ".example.com"}}
+	}
+	if err := a.Apply(api.Snapshot{VPN: true, ListsOn: true, Selected: "t1", Tunnels: []api.TunnelSpec{proxy("t1", "Alpha")},
+		Lists: []api.ListSpec{list("bad", rules.Block, true), list("ads", rules.Block, false), list("work", rules.Direct, true)}}); err != nil {
+		t.Fatal(err)
+	}
+	applied(t, a, f)
+	got := a.Status().Threats
+	if len(got) != 1 || got[0].List != listID("bad") {
+		t.Errorf("threats = %+v, want only the marked block list's", got)
+	}
+}
+
 func TestApplyVPNOffStopsEverything(t *testing.T) {
 	a, f := testApp(t)
 	s := api.Snapshot{VPN: true, Selected: "t1", Tunnels: []api.TunnelSpec{proxy("t1", "Alpha")}}

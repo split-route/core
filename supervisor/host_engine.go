@@ -176,6 +176,25 @@ func (h *host) blocked(since time.Time) []status.Blocked {
 	return nil
 }
 
+// threats is what the lists marked as threats refused (see core's Instance.Threats).
+func (h *host) threats() []status.Blocked {
+	h.mu.Lock()
+	eng := h.eng
+	var ids []string
+	for _, l := range h.lists {
+		if l.Threat {
+			ids = append(ids, l.ID)
+		}
+	}
+	h.mu.Unlock()
+	if c, ok := eng.(interface {
+		Threats([]string) []status.Blocked
+	}); ok && len(ids) > 0 {
+		return c.Threats(ids)
+	}
+	return nil
+}
+
 func (h *host) closeConnections(ids []string) {
 	h.mu.Lock()
 	eng := h.eng

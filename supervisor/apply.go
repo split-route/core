@@ -259,7 +259,7 @@ func (a *Supervisor) applyLists(s api.Snapshot) error {
 			keep = append(keep, id)
 		}
 		counts = append(counts, api.ListCount{Name: l.Name, Action: l.Action, Entries: entryCount(data[i].es)})
-		hl = append(hl, hostList{ID: id, Name: l.Name, Action: l.Action, Tunnel: l.Tunnel, Binary: binary, IPs: data[i].ips, Match: data[i].match})
+		hl = append(hl, hostList{ID: id, Name: l.Name, Action: l.Action, Tunnel: l.Tunnel, Binary: binary, IPs: data[i].ips, Match: data[i].match, Threat: l.Threat && l.Action == rules.Block})
 	}
 	if err := ruleset.Prune(dir, keep); err != nil {
 		log.Printf("rulesets: %v", err)
@@ -314,8 +314,10 @@ func (a *Supervisor) reconcile(s api.Snapshot) {
 		}
 	}
 	if !s.VPN {
+		a.host.setSpecs(nil)
 		return
 	}
+	a.host.setSpecs(s.Tunnels)
 	want := desiredTunnels(s.Tunnels, s.Selected, activeLists(s), s.Final, s.LoadAll)
 	for _, t := range s.Tunnels {
 		_, _, wanted := a.host.loaded(t.ID)

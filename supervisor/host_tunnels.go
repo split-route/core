@@ -42,6 +42,10 @@ func (h *host) isFailed(id string) bool {
 func (h *host) retry(id string) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	if id == "" {
+		h.refused = nil
+	}
+	delete(h.refused, id)
 	for vid, v := range h.views {
 		if (id == "" || id == vid) && v.state == api.Failed {
 			*h.views[vid] = view{state: api.Disconnected}

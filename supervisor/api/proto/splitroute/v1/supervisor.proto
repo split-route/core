@@ -265,6 +265,7 @@ message ListSpec {
   string text = 6;
   RuleSpec rules = 7;
   bytes data = 8;
+  bool threat = 9; // API rev 50: what this block list refuses is a threat, which the status then has (threats)
 }
 
 message RuleSpec {
@@ -320,6 +321,7 @@ message StatusResponse {
   map<string, ExitInfo> exits = 18; // where each server's own traffic leaves, by tunnel id, found through that server after a successful test
   ExitStatus exit = 17; // the address the internet sees through the default tunnel, looked up by the service (API rev 34); unset while unknown or when the route is a pool
   WarpStatus warp = 20; // set while the VPN runs with WARP (API rev 48)
+  repeated BlockedRequest threats = 21; // what the lists marked threat refused, oldest first; count and last_ms are brought up to date at most once a minute (API rev 50)
 }
 
 message WarpStatus {

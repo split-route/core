@@ -202,6 +202,8 @@ func Endpoint(p Profile, tag, user, pass, keyPass string) (map[string]any, error
 			}
 		case "route-nopull":
 			// the engine never takes the server's routes: what enters the tunnel is the app's rules' choice
+		case "redirect-gateway", "redirect-private":
+			// as route-nopull: these set the system's routes, which the app does itself
 		default:
 			if !engineIgnorable[d.Name] {
 				bad("%s is not supported by the tunnel engine", d.Name)

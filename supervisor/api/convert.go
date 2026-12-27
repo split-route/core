@@ -8,6 +8,7 @@ import (
 
 	"github.com/split-route/core/config"
 	"github.com/split-route/core/rules"
+	"github.com/split-route/core/status"
 	pb "github.com/split-route/core/supervisor/api/pb/splitroute/v1"
 	"github.com/split-route/core/warp"
 )
@@ -75,7 +76,7 @@ func snapshotFromPB(p *pb.Snapshot) (Snapshot, error) {
 	for _, l := range p.GetLists() {
 		ls := ListSpec{
 			Name: l.GetName(), Action: rules.Action(l.GetAction()), Tunnel: l.GetTunnel(), Format: l.GetFormat(),
-			Entries: l.GetEntries(), Text: l.GetText(), Data: l.GetData(),
+			Entries: l.GetEntries(), Text: l.GetText(), Data: l.GetData(), Threat: l.GetThreat(),
 		}
 		if r := l.GetRules(); r != nil {
 			rs, err := ruleSpecFromPB(r)
@@ -110,6 +111,11 @@ func ruleSpecFromPB(r *pb.RuleSpec) (config.RuleSpec, error) {
 		Protocol: r.GetProtocol(), Client: r.GetClient(), IPVersion: int(r.GetIpVersion()), RuleSets: r.GetRuleSets(),
 		NetworkMatch: config.NetworkMatch{NetworkType: r.GetNetworkType(), WiFiSSID: r.GetWifiSsid(), WiFiBSSID: r.GetWifiBssid(), GatewayMAC: r.GetGatewayMacAddress()},
 	}, nil
+}
+
+func blockedToPB(b status.Blocked) *pb.BlockedRequest {
+	return &pb.BlockedRequest{Id: b.ID, Network: b.Network, Host: b.Host, Address: b.Address, Port: uint32(b.Port), App: b.App,
+		Rule: b.Rule, List: b.List, Count: b.Count, FirstMs: b.First.UnixMilli(), LastMs: b.Last.UnixMilli()}
 }
 
 func statusToPB(s Status) *pb.StatusResponse {
@@ -154,6 +160,9 @@ func statusToPB(s Status) *pb.StatusResponse {
 	}
 	for id, t := range s.Tunnels {
 		r.Tunnels[id] = &pb.TunnelStatus{State: string(t.State), Error: t.Error, Need: t.Need, LocalIp: t.LocalIP, RemoteIp: t.RemoteIP, Since: ts(t.Since)}
+	}
+	for _, b := range s.Threats {
+		r.Threats = append(r.Threats, blockedToPB(b))
 	}
 	for _, l := range s.Lists {
 		r.Lists = append(r.Lists, &pb.ListCount{Name: l.Name, Action: string(l.Action), Entries: int32(l.Entries)})
