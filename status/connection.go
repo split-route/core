@@ -34,6 +34,7 @@ type Blocked struct {
 	Network, Host, Address string
 	Port                   uint16
 	App                    string
+	Protocol               string // what it was read as (tls, http, quic, ...), when it could be
 	Rule, List             string
 	Count                  int64 // about how many attempts: a socket that tries again within seconds counts once
 	First, Last            time.Time

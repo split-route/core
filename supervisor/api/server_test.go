@@ -47,7 +47,7 @@ func (f *fake) Connections(since int64) ([]corestatus.Connection, bool) {
 	}, true
 }
 func (f *fake) Blocked(since int64) []corestatus.Blocked {
-	return []corestatus.Blocked{{ID: "b", Network: "udp", Host: "ads.example", Address: "192.0.2.1", Port: 53, App: "/x", Rule: "list", List: "Ads", Count: since, First: time.UnixMilli(5), Last: time.UnixMilli(9)}}
+	return []corestatus.Blocked{{ID: "b", Network: "udp", Host: "ads.example", Address: "192.0.2.1", Port: 53, App: "/x", Protocol: "quic", Rule: "list", List: "Ads", Count: since, First: time.UnixMilli(5), Last: time.UnixMilli(9)}}
 }
 func (f *fake) CloseConnections(ids []string) { f.ended = ids }
 
@@ -70,7 +70,7 @@ func TestConnectionsOverTheWire(t *testing.T) {
 	}
 	x := r.GetBlocked()[0]
 	if x.GetId() != "b" || x.GetNetwork() != "udp" || x.GetHost() != "ads.example" || x.GetAddress() != "192.0.2.1" || x.GetPort() != 53 || x.GetApp() != "/x" ||
-		x.GetRule() != "list" || x.GetList() != "Ads" || x.GetCount() != 7 || x.GetFirstMs() != 5 || x.GetLastMs() != 9 {
+		x.GetProtocol() != "quic" || x.GetRule() != "list" || x.GetList() != "Ads" || x.GetCount() != 7 || x.GetFirstMs() != 5 || x.GetLastMs() != 9 {
 		t.Errorf("blocked: %v", x)
 	}
 	if _, err := c.CloseConnections(context.Background(), &pb.CloseConnectionsRequest{Ids: []string{"1"}}); err != nil || len(f.ended) != 1 {

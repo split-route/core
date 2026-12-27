@@ -78,6 +78,8 @@ type Config struct {
 	NewEngine func(config.Config) (Engine, error)
 	// Cleanup runs once at start, after the kill switch is restored: it removes what earlier versions left behind. Optional.
 	Cleanup func()
+	// ThreatMark is a file written when a threat is blocked and no app is connected (see threatMark). Optional.
+	ThreatMark string
 }
 
 type Supervisor struct {
@@ -87,6 +89,7 @@ type Supervisor struct {
 	ks       *killGuard // the platform kill switch, with the restart barrier
 	net      Network
 	cleanup  func()
+	mark     *threatMark
 	traffic  *trafficLog // what the engine carried, by time (see trafficlog.go)
 	usage    *usageLog   // by program, site and server; only while the snapshot asks for it
 	auto     *autoCtl    // auto select: tests the members and moves the default route (auto.go)
@@ -157,6 +160,7 @@ func New(c Config) (*Supervisor, error) {
 	s.traffic.load(filepath.Join(c.WorkDir, "traffic-log.json"))
 	loadCDN(c.WorkDir)
 	s.workDir = c.WorkDir
+	s.mark = &threatMark{path: c.ThreatMark, threats: h.threats, connected: func() bool { return s.hub.count() > 0 }}
 	s.latency = newLatencyCtl(latencyMeasurer{s})
 	s.warp = newWarpCheck(s)
 	s.link = newLinkCheck(linkMeasurer{latencyMeasurer{s}})
@@ -248,6 +252,7 @@ func (a *Supervisor) Run(ctx context.Context) error {
 	go a.warp.loop(ctx)
 	go a.link.loop(ctx)
 	go a.exit.loop(ctx)
+	go a.mark.loop(ctx)
 	a.restored.Do(a.ks.Restore)
 	if a.host.sysDNS != nil {
 		a.host.sysDNS.Restore()

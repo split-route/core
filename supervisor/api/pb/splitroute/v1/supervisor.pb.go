@@ -4458,6 +4458,7 @@ type BlockedRequest struct {
 	Count         int64                  `protobuf:"varint,9,opt,name=count,proto3" json:"count,omitempty"` // about how many attempts
 	FirstMs       int64                  `protobuf:"varint,10,opt,name=first_ms,json=firstMs,proto3" json:"first_ms,omitempty"`
 	LastMs        int64                  `protobuf:"varint,11,opt,name=last_ms,json=lastMs,proto3" json:"last_ms,omitempty"`
+	Protocol      string                 `protobuf:"bytes,12,opt,name=protocol,proto3" json:"protocol,omitempty"` // what the traffic was read as (tls, http, quic, ...)
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -4567,6 +4568,13 @@ func (x *BlockedRequest) GetLastMs() int64 {
 		return x.LastMs
 	}
 	return 0
+}
+
+func (x *BlockedRequest) GetProtocol() string {
+	if x != nil {
+		return x.Protocol
+	}
+	return ""
 }
 
 type Connection struct {
@@ -6860,7 +6868,7 @@ const file_splitroute_v1_supervisor_proto_rawDesc = "" +
 	"\arunning\x18\x01 \x01(\bR\arunning\x12\x15\n" +
 	"\x06now_ms\x18\x02 \x01(\x03R\x05nowMs\x12;\n" +
 	"\vconnections\x18\x03 \x03(\v2\x19.splitroute.v1.ConnectionR\vconnections\x127\n" +
-	"\ablocked\x18\x04 \x03(\v2\x1d.splitroute.v1.BlockedRequestR\ablocked\"\x80\x02\n" +
+	"\ablocked\x18\x04 \x03(\v2\x1d.splitroute.v1.BlockedRequestR\ablocked\"\x9c\x02\n" +
 	"\x0eBlockedRequest\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x18\n" +
 	"\anetwork\x18\x02 \x01(\tR\anetwork\x12\x12\n" +
@@ -6873,7 +6881,8 @@ const file_splitroute_v1_supervisor_proto_rawDesc = "" +
 	"\x05count\x18\t \x01(\x03R\x05count\x12\x19\n" +
 	"\bfirst_ms\x18\n" +
 	" \x01(\x03R\afirstMs\x12\x17\n" +
-	"\alast_ms\x18\v \x01(\x03R\x06lastMs\"\x8e\x03\n" +
+	"\alast_ms\x18\v \x01(\x03R\x06lastMs\x12\x1a\n" +
+	"\bprotocol\x18\f \x01(\tR\bprotocol\"\x8e\x03\n" +
 	"\n" +
 	"Connection\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x18\n" +

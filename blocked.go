@@ -41,6 +41,7 @@ type blockedEntry struct {
 	key         blockedKey
 	first, last time.Time
 	count       int64
+	protocol    string         // what the first of them was read as
 	source      netip.AddrPort // the socket counted last
 	counted     time.Time      // when it was
 	told        time.Time      // last and count as Threats reports them
@@ -119,7 +120,7 @@ func (b *blocked) add(m *adapter.InboundContext, origin config.RuleOrigin, now t
 		b.order.Remove(oldest)
 	}
 	b.last++
-	b.entries[k] = b.order.PushFront(&blockedEntry{id: b.last, key: k, first: now, last: now, count: 1, source: source, counted: now, told: now, toldCount: 1})
+	b.entries[k] = b.order.PushFront(&blockedEntry{id: b.last, key: k, first: now, last: now, count: 1, protocol: m.Protocol, source: source, counted: now, told: now, toldCount: 1})
 }
 
 // list is what was blocked at since or later, the latest first.
@@ -139,7 +140,7 @@ func (b *blocked) list(since time.Time, listName func(id string) string) []statu
 
 // of is an entry as others read it.
 func (b *blocked) of(e *blockedEntry, listName func(id string) string) status.Blocked {
-	s := status.Blocked{ID: fmt.Sprintf("%x-%d", b.born, e.id), Network: e.key.network, Host: e.key.host, Port: e.key.port, App: e.key.app, Rule: e.key.rule.Kind,
+	s := status.Blocked{ID: fmt.Sprintf("%x-%d", b.born, e.id), Network: e.key.network, Host: e.key.host, Port: e.key.port, App: e.key.app, Protocol: e.protocol, Rule: e.key.rule.Kind,
 		Count: e.count, First: e.first, Last: e.last}
 	if e.key.addr.IsValid() {
 		s.Address = e.key.addr.String()
