@@ -263,7 +263,8 @@ func BuildRoutes(c Config) ([]byte, []RuleOrigin, error) {
 		resolver := "local" // the server's own name must not need a tunnel
 		// An endpoint (OpenVPN, WireGuard) keeps the system resolver, except on Android: there it has no resolv.conf to read, and the
 		// engine's "local" resolver falls back to [::1]:53 and never finds the server.
-		if !p.endpoint || goos == "android" {
+		// Beside another engine's tun the system's resolver may answer through that one, with a fake address too.
+		if !p.endpoint || goos == "android" || c.Inbound.Mode == "none" {
 			resolver = bootstrapTag
 		}
 		// The detour is the engine's: Via was checked (CheckChains) and detour in options is refused at any depth. A server with a

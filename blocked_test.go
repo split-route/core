@@ -4,6 +4,7 @@ package core
 
 import (
 	"fmt"
+	"slices"
 	"strconv"
 	"testing"
 	"time"
@@ -50,6 +51,12 @@ func TestBlockedRequests(t *testing.T) {
 	}
 	if b.ID == "" || b.Network != "tcp" || b.Host != "localhost" || b.Address != "127.0.0.1" || fmt.Sprint(b.Port) != web || b.Rule != "list" || b.List != "Near" || b.Count < 1 || b.Last.Before(b.First) {
 		t.Errorf("blocked = %+v", b)
+	}
+	if th := e.Threats([]string{c.Lists[0].ID}); len(th) != 1 || th[0].ID != b.ID || th[0].List != "Near" {
+		t.Errorf("threats = %+v", th)
+	}
+	if th := e.Threats([]string{"other"}); th != nil {
+		t.Errorf("another list's threats = %+v", th)
 	}
 	if cs, _ := e.Connections(time.Time{}); len(cs) != 0 {
 		t.Errorf("a blocked request is not a connection: %+v", cs)
@@ -154,4 +161,30 @@ func BenchmarkBlocked(b *testing.B) {
 			}
 		})
 	})
+}
+
+func TestThreatsAreTheMarkedListsAndSettle(t *testing.T) {
+	b, at := newBlocked(), time.Unix(1700000000, 0)
+	add := func(after time.Duration, list, source, host string) {
+		b.add(request("tcp", source, "203.0.113.9:443", host), config.RuleOrigin{Kind: "list", List: list}, at.Add(after))
+	}
+	threats := func() []status.Blocked { return b.threats([]string{"bad"}, func(id string) string { return id }) }
+	if threats() != nil {
+		t.Fatal("threats before any")
+	}
+	add(0, "bad", "10.0.0.1:1000", "one.example")
+	add(time.Second, "ads", "10.0.0.1:1001", "ads.example")
+	add(2*time.Second, "bad", "10.0.0.1:1002", "two.example")
+	first := threats()
+	if len(first) != 2 || first[0].Host != "one.example" || first[1].Host != "two.example" || first[0].List != "bad" {
+		t.Fatalf("threats = %+v", first)
+	}
+	add(30*time.Second, "bad", "10.0.0.1:1003", "one.example")
+	if got := threats(); !slices.Equal(got, first) {
+		t.Errorf("a threat that goes on changed the status within the minute: %+v", got)
+	}
+	add(61*time.Second, "bad", "10.0.0.1:1004", "one.example")
+	if got := threats(); got[0].Count != 3 || !got[0].Last.Equal(at.Add(61*time.Second)) || got[0].ID != first[0].ID {
+		t.Errorf("after a minute: %+v", got[0])
+	}
 }

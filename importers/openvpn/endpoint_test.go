@@ -110,6 +110,22 @@ func TestEndpoint(t *testing.T) {
 	}
 }
 
+// What enters the tunnel is the app's choice, so a profile that asks for all traffic is the same as one that doesn't.
+func TestEndpointIgnoresRedirectGateway(t *testing.T) {
+	want, err := endpointOf(t, aliLike, "u", "p")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, line := range []string{"redirect-gateway", "redirect-gateway def1 ipv6 bypass-dhcp", "redirect-gateway local def1", "redirect-private def1"} {
+		got, err := endpointOf(t, aliLike+line+"\n", "u", "p")
+		if err != nil {
+			t.Errorf("%s: %v", line, err)
+		} else if !reflect.DeepEqual(got, want) {
+			t.Errorf("%s changed the endpoint: %v", line, got)
+		}
+	}
+}
+
 // Anything that could weaken or change the tunnel must stop the import, by name.
 func TestSingboxEndpointFailsClosed(t *testing.T) {
 	cases := []struct{ name, edit, want string }{
@@ -117,7 +133,6 @@ func TestSingboxEndpointFailsClosed(t *testing.T) {
 		{"tap", "dev tap\n", "tap"},
 		{"compression", "+comp-lzo\n", "comp-lzo"},
 		{"script", "+up /etc/up.sh\n", "up"},
-		{"route", "+redirect-gateway def1\n", "redirect-gateway"},
 		{"unknown group", "tls-groups X25519:ffdhe2048\n", "ffdhe2048"},
 		{"bad proto", "proto tcp-server\n", "tcp-server"},
 		{"bad number", "tun-mtu lots\n", "tun-mtu"},

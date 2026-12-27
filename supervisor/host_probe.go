@@ -16,8 +16,8 @@ import (
 )
 
 // test measures the tunnels the engine has loaded, a few at a time, OpenVPN included
-// (its endpoint dials like an outbound). A tunnel that isn't loaded says so: an OpenVPN
-// tunnel no list names is never started just to be tested, it would open a session.
+// (its endpoint dials like an outbound). A login session that isn't loaded is tested by an
+// engine of its own (host_beside.go), or says why it can't be.
 func (h *host) test(ids []string, o api.TestOptions) map[string]api.TestResult {
 	return h.testCtx(context.Background(), ids, o, nil)
 }
@@ -49,6 +49,19 @@ func (h *host) testCtx(parent context.Context, ids []string, o api.TestOptions, 
 			loaded[w.id] = o.URL
 		}
 	}
+	// The login sessions the engine doesn't run, and why one can't be tested.
+	beside, cant := map[string]*besidePlan{}, map[string]api.TestResult{}
+	if eng != nil {
+		for _, id := range ids {
+			if _, ok := loaded[id]; !ok {
+				if p, no := h.besideLocked(id); p != nil {
+					beside[id] = p
+				} else {
+					cant[id] = no
+				}
+			}
+		}
+	}
 	h.mu.Unlock()
 	out := make(map[string]api.TestResult, len(ids))
 	var mu sync.Mutex
@@ -56,13 +69,40 @@ func (h *host) testCtx(parent context.Context, ids []string, o api.TestOptions, 
 	sem := make(chan struct{}, testParallelism)
 	for _, id := range ids {
 		link, ok := loaded[id]
+		if p := beside[id]; p != nil {
+			link = testURLOpenVPN
+			if o.URL != "" {
+				link = o.URL
+			}
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				select {
+				case sem <- struct{}{}:
+					defer func() { <-sem }()
+				case <-parent.Done():
+					return
+				}
+				r, ok := h.testBeside(parent, id, link, p, timeout)
+				if !ok {
+					return
+				}
+				mu.Lock()
+				out[id] = r
+				mu.Unlock()
+				if each != nil {
+					each(id, r)
+				}
+			}()
+			continue
+		}
 		if eng == nil || !ok {
-			why := "Not loaded"
+			why := cant[id]
 			if eng == nil {
-				why = "The VPN is off"
+				why = api.TestResult{Error: "The VPN is off"}
 			}
 			mu.Lock()
-			out[id] = api.TestResult{Error: why}
+			out[id] = why
 			mu.Unlock()
 			if each != nil {
 				each(id, out[id])

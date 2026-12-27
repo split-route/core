@@ -1811,6 +1811,7 @@ type ListSpec struct {
 	Text          string                 `protobuf:"bytes,6,opt,name=text,proto3" json:"text,omitempty"`
 	Rules         *RuleSpec              `protobuf:"bytes,7,opt,name=rules,proto3" json:"rules,omitempty"`
 	Data          []byte                 `protobuf:"bytes,8,opt,name=data,proto3" json:"data,omitempty"`
+	Threat        bool                   `protobuf:"varint,9,opt,name=threat,proto3" json:"threat,omitempty"` // API rev 50: what this block list refuses is a threat, which the status then has (threats)
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1899,6 +1900,13 @@ func (x *ListSpec) GetData() []byte {
 		return x.Data
 	}
 	return nil
+}
+
+func (x *ListSpec) GetThreat() bool {
+	if x != nil {
+		return x.Threat
+	}
+	return false
 }
 
 type RuleSpec struct {
@@ -2174,6 +2182,7 @@ type StatusResponse struct {
 	Exits            map[string]*ExitInfo     `protobuf:"bytes,18,rep,name=exits,proto3" json:"exits,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`   // where each server's own traffic leaves, by tunnel id, found through that server after a successful test
 	Exit             *ExitStatus              `protobuf:"bytes,17,opt,name=exit,proto3" json:"exit,omitempty"`                                                                               // the address the internet sees through the default tunnel, looked up by the service (API rev 34); unset while unknown or when the route is a pool
 	Warp             *WarpStatus              `protobuf:"bytes,20,opt,name=warp,proto3" json:"warp,omitempty"`                                                                               // set while the VPN runs with WARP (API rev 48)
+	Threats          []*BlockedRequest        `protobuf:"bytes,21,rep,name=threats,proto3" json:"threats,omitempty"`                                                                         // what the lists marked threat refused, oldest first; count and last_ms are brought up to date at most once a minute (API rev 50)
 	unknownFields    protoimpl.UnknownFields
 	sizeCache        protoimpl.SizeCache
 }
@@ -2344,6 +2353,13 @@ func (x *StatusResponse) GetExit() *ExitStatus {
 func (x *StatusResponse) GetWarp() *WarpStatus {
 	if x != nil {
 		return x.Warp
+	}
+	return nil
+}
+
+func (x *StatusResponse) GetThreats() []*BlockedRequest {
+	if x != nil {
+		return x.Threats
 	}
 	return nil
 }
@@ -6597,7 +6613,7 @@ const file_splitroute_v1_supervisor_proto_rawDesc = "" +
 	"\fkey_password\x18\n" +
 	" \x01(\tR\vkeyPassword\x12\"\n" +
 	"\rno_server_dns\x18\v \x01(\bR\vnoServerDns\x12+\n" +
-	"\x04warp\x18\f \x01(\v2\x17.splitroute.v1.WarpSpecR\x04warp\"\xd7\x01\n" +
+	"\x04warp\x18\f \x01(\v2\x17.splitroute.v1.WarpSpecR\x04warp\"\xef\x01\n" +
 	"\bListSpec\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12\x16\n" +
 	"\x06action\x18\x02 \x01(\tR\x06action\x12\x16\n" +
@@ -6606,7 +6622,8 @@ const file_splitroute_v1_supervisor_proto_rawDesc = "" +
 	"\aentries\x18\x05 \x03(\tR\aentries\x12\x12\n" +
 	"\x04text\x18\x06 \x01(\tR\x04text\x12-\n" +
 	"\x05rules\x18\a \x01(\v2\x17.splitroute.v1.RuleSpecR\x05rules\x12\x12\n" +
-	"\x04data\x18\b \x01(\fR\x04data\"\xba\x05\n" +
+	"\x04data\x18\b \x01(\fR\x04data\x12\x16\n" +
+	"\x06threat\x18\t \x01(\bR\x06threat\"\xba\x05\n" +
 	"\bRuleSpec\x12\x12\n" +
 	"\x04mode\x18\x01 \x01(\tR\x04mode\x12\x16\n" +
 	"\x06invert\x18\x02 \x01(\bR\x06invert\x12\x16\n" +
@@ -6634,7 +6651,7 @@ const file_splitroute_v1_supervisor_proto_rawDesc = "" +
 	"\n" +
 	"wifi_bssid\x18\x15 \x03(\tR\twifiBssid\x12.\n" +
 	"\x13gateway_mac_address\x18\x16 \x03(\tR\x11gatewayMacAddress\"\x0f\n" +
-	"\rStatusRequest\"\xf4\b\n" +
+	"\rStatusRequest\"\xad\t\n" +
 	"\x0eStatusResponse\x12\x18\n" +
 	"\aversion\x18\x01 \x01(\tR\aversion\x12\x17\n" +
 	"\aapi_rev\x18\x02 \x01(\x05R\x06apiRev\x12\x17\n" +
@@ -6659,7 +6676,8 @@ const file_splitroute_v1_supervisor_proto_rawDesc = "" +
 	"\alatency\x18\x0f \x01(\v2\x1c.splitroute.v1.LatencyStatusR\alatency\x12>\n" +
 	"\x05exits\x18\x12 \x03(\v2(.splitroute.v1.StatusResponse.ExitsEntryR\x05exits\x12-\n" +
 	"\x04exit\x18\x11 \x01(\v2\x19.splitroute.v1.ExitStatusR\x04exit\x12-\n" +
-	"\x04warp\x18\x14 \x01(\v2\x19.splitroute.v1.WarpStatusR\x04warp\x1aW\n" +
+	"\x04warp\x18\x14 \x01(\v2\x19.splitroute.v1.WarpStatusR\x04warp\x127\n" +
+	"\athreats\x18\x15 \x03(\v2\x1d.splitroute.v1.BlockedRequestR\athreats\x1aW\n" +
 	"\fTunnelsEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x121\n" +
 	"\x05value\x18\x02 \x01(\v2\x1b.splitroute.v1.TunnelStatusR\x05value:\x028\x01\x1aT\n" +
@@ -7164,94 +7182,95 @@ var file_splitroute_v1_supervisor_proto_depIdxs = []int32{
 	94, // 22: splitroute.v1.StatusResponse.exits:type_name -> splitroute.v1.StatusResponse.ExitsEntry
 	28, // 23: splitroute.v1.StatusResponse.exit:type_name -> splitroute.v1.ExitStatus
 	26, // 24: splitroute.v1.StatusResponse.warp:type_name -> splitroute.v1.WarpStatus
-	95, // 25: splitroute.v1.AutoStatus.results:type_name -> splitroute.v1.AutoStatus.ResultsEntry
-	96, // 26: splitroute.v1.AutoStatus.speeds:type_name -> splitroute.v1.AutoStatus.SpeedsEntry
-	99, // 27: splitroute.v1.TunnelStatus.since:type_name -> google.protobuf.Timestamp
-	97, // 28: splitroute.v1.TestResponse.results:type_name -> splitroute.v1.TestResponse.ResultsEntry
-	98, // 29: splitroute.v1.ServerCountriesResponse.countries:type_name -> splitroute.v1.ServerCountriesResponse.CountriesEntry
-	47, // 30: splitroute.v1.TrafficResponse.buckets:type_name -> splitroute.v1.TrafficBucket
-	52, // 31: splitroute.v1.TrafficResponse.speeds:type_name -> splitroute.v1.SpeedSample
-	51, // 32: splitroute.v1.TrafficResponse.session:type_name -> splitroute.v1.TrafficSession
-	50, // 33: splitroute.v1.UsageResponse.entries:type_name -> splitroute.v1.UsageEntry
-	60, // 34: splitroute.v1.ConnectionsResponse.connections:type_name -> splitroute.v1.Connection
-	59, // 35: splitroute.v1.ConnectionsResponse.blocked:type_name -> splitroute.v1.BlockedRequest
-	75, // 36: splitroute.v1.Nodes.nodes:type_name -> splitroute.v1.Node
-	76, // 37: splitroute.v1.Nodes.skipped:type_name -> splitroute.v1.Skipped
-	23, // 38: splitroute.v1.CheckRulesRequest.rules:type_name -> splitroute.v1.RuleSpec
-	85, // 39: splitroute.v1.CanonEntriesResponse.canon:type_name -> splitroute.v1.Canon
-	25, // 40: splitroute.v1.WatchEvent.status:type_name -> splitroute.v1.StatusResponse
-	52, // 41: splitroute.v1.WatchEvent.speed:type_name -> splitroute.v1.SpeedSample
-	89, // 42: splitroute.v1.WatchEvent.heartbeat:type_name -> splitroute.v1.Heartbeat
-	88, // 43: splitroute.v1.WatchEvent.auto_test:type_name -> splitroute.v1.AutoTest
-	42, // 44: splitroute.v1.AutoTest.result:type_name -> splitroute.v1.TestResult
-	42, // 45: splitroute.v1.TestEvent.result:type_name -> splitroute.v1.TestResult
-	35, // 46: splitroute.v1.StatusResponse.TunnelsEntry.value:type_name -> splitroute.v1.TunnelStatus
-	29, // 47: splitroute.v1.StatusResponse.TestedEntry.value:type_name -> splitroute.v1.TestRecord
-	27, // 48: splitroute.v1.StatusResponse.ExitsEntry.value:type_name -> splitroute.v1.ExitInfo
-	42, // 49: splitroute.v1.TestResponse.ResultsEntry.value:type_name -> splitroute.v1.TestResult
-	24, // 50: splitroute.v1.Supervisor.Status:input_type -> splitroute.v1.StatusRequest
-	0,  // 51: splitroute.v1.Supervisor.Apply:input_type -> splitroute.v1.ApplyRequest
-	38, // 52: splitroute.v1.Supervisor.Answer:input_type -> splitroute.v1.AnswerRequest
-	40, // 53: splitroute.v1.Supervisor.Test:input_type -> splitroute.v1.TestRequest
-	43, // 54: splitroute.v1.Supervisor.ServerCountries:input_type -> splitroute.v1.ServerCountriesRequest
-	45, // 55: splitroute.v1.Supervisor.Traffic:input_type -> splitroute.v1.TrafficRequest
-	48, // 56: splitroute.v1.Supervisor.Usage:input_type -> splitroute.v1.UsageRequest
-	53, // 57: splitroute.v1.Supervisor.Logs:input_type -> splitroute.v1.LogsRequest
-	55, // 58: splitroute.v1.Supervisor.RouteTest:input_type -> splitroute.v1.RouteTestRequest
-	57, // 59: splitroute.v1.Supervisor.Connections:input_type -> splitroute.v1.ConnectionsRequest
-	61, // 60: splitroute.v1.Supervisor.CloseConnections:input_type -> splitroute.v1.CloseConnectionsRequest
-	63, // 61: splitroute.v1.Supervisor.ExitIp:input_type -> splitroute.v1.ExitIpRequest
-	32, // 62: splitroute.v1.Supervisor.RunLatency:input_type -> splitroute.v1.RunLatencyRequest
-	68, // 63: splitroute.v1.Supervisor.Restart:input_type -> splitroute.v1.RestartRequest
-	86, // 64: splitroute.v1.Supervisor.Watch:input_type -> splitroute.v1.WatchRequest
-	90, // 65: splitroute.v1.Supervisor.TestStream:input_type -> splitroute.v1.TestStreamRequest
-	66, // 66: splitroute.v1.Supervisor.SpeedTest:input_type -> splitroute.v1.SpeedTestRequest
-	65, // 67: splitroute.v1.Supervisor.DirectIp:input_type -> splitroute.v1.DirectIpRequest
-	10, // 68: splitroute.v1.Supervisor.WarpAccount:input_type -> splitroute.v1.WarpAccountRequest
-	12, // 69: splitroute.v1.Supervisor.WarpInfo:input_type -> splitroute.v1.WarpInfoRequest
-	14, // 70: splitroute.v1.Supervisor.WarpRemove:input_type -> splitroute.v1.WarpRemoveRequest
-	16, // 71: splitroute.v1.Supervisor.WarpScan:input_type -> splitroute.v1.WarpScanRequest
-	18, // 72: splitroute.v1.Supervisor.CheckNetwork:input_type -> splitroute.v1.CheckNetworkRequest
-	71, // 73: splitroute.v1.Tools.CheckProfile:input_type -> splitroute.v1.CheckProfileRequest
-	73, // 74: splitroute.v1.Tools.ParseLinks:input_type -> splitroute.v1.ParseLinksRequest
-	77, // 75: splitroute.v1.Tools.ParseEntries:input_type -> splitroute.v1.ParseEntriesRequest
-	79, // 76: splitroute.v1.Tools.CheckRules:input_type -> splitroute.v1.CheckRulesRequest
-	81, // 77: splitroute.v1.Tools.CheckRuleSet:input_type -> splitroute.v1.CheckRuleSetRequest
-	83, // 78: splitroute.v1.Tools.CanonEntries:input_type -> splitroute.v1.CanonEntriesRequest
-	25, // 79: splitroute.v1.Supervisor.Status:output_type -> splitroute.v1.StatusResponse
-	1,  // 80: splitroute.v1.Supervisor.Apply:output_type -> splitroute.v1.ApplyResponse
-	39, // 81: splitroute.v1.Supervisor.Answer:output_type -> splitroute.v1.AnswerResponse
-	41, // 82: splitroute.v1.Supervisor.Test:output_type -> splitroute.v1.TestResponse
-	44, // 83: splitroute.v1.Supervisor.ServerCountries:output_type -> splitroute.v1.ServerCountriesResponse
-	46, // 84: splitroute.v1.Supervisor.Traffic:output_type -> splitroute.v1.TrafficResponse
-	49, // 85: splitroute.v1.Supervisor.Usage:output_type -> splitroute.v1.UsageResponse
-	54, // 86: splitroute.v1.Supervisor.Logs:output_type -> splitroute.v1.LogsResponse
-	56, // 87: splitroute.v1.Supervisor.RouteTest:output_type -> splitroute.v1.RouteResult
-	58, // 88: splitroute.v1.Supervisor.Connections:output_type -> splitroute.v1.ConnectionsResponse
-	62, // 89: splitroute.v1.Supervisor.CloseConnections:output_type -> splitroute.v1.CloseConnectionsResponse
-	64, // 90: splitroute.v1.Supervisor.ExitIp:output_type -> splitroute.v1.ExitIpResponse
-	33, // 91: splitroute.v1.Supervisor.RunLatency:output_type -> splitroute.v1.RunLatencyResponse
-	69, // 92: splitroute.v1.Supervisor.Restart:output_type -> splitroute.v1.RestartResponse
-	87, // 93: splitroute.v1.Supervisor.Watch:output_type -> splitroute.v1.WatchEvent
-	91, // 94: splitroute.v1.Supervisor.TestStream:output_type -> splitroute.v1.TestEvent
-	67, // 95: splitroute.v1.Supervisor.SpeedTest:output_type -> splitroute.v1.SpeedTestEvent
-	64, // 96: splitroute.v1.Supervisor.DirectIp:output_type -> splitroute.v1.ExitIpResponse
-	11, // 97: splitroute.v1.Supervisor.WarpAccount:output_type -> splitroute.v1.WarpAccountResponse
-	13, // 98: splitroute.v1.Supervisor.WarpInfo:output_type -> splitroute.v1.WarpInfoResponse
-	15, // 99: splitroute.v1.Supervisor.WarpRemove:output_type -> splitroute.v1.WarpRemoveResponse
-	17, // 100: splitroute.v1.Supervisor.WarpScan:output_type -> splitroute.v1.WarpScanEvent
-	19, // 101: splitroute.v1.Supervisor.CheckNetwork:output_type -> splitroute.v1.CheckNetworkResponse
-	72, // 102: splitroute.v1.Tools.CheckProfile:output_type -> splitroute.v1.TunnelCheck
-	74, // 103: splitroute.v1.Tools.ParseLinks:output_type -> splitroute.v1.Nodes
-	78, // 104: splitroute.v1.Tools.ParseEntries:output_type -> splitroute.v1.Entries
-	80, // 105: splitroute.v1.Tools.CheckRules:output_type -> splitroute.v1.CheckRulesResponse
-	82, // 106: splitroute.v1.Tools.CheckRuleSet:output_type -> splitroute.v1.RuleSetInfo
-	84, // 107: splitroute.v1.Tools.CanonEntries:output_type -> splitroute.v1.CanonEntriesResponse
-	79, // [79:108] is the sub-list for method output_type
-	50, // [50:79] is the sub-list for method input_type
-	50, // [50:50] is the sub-list for extension type_name
-	50, // [50:50] is the sub-list for extension extendee
-	0,  // [0:50] is the sub-list for field type_name
+	59, // 25: splitroute.v1.StatusResponse.threats:type_name -> splitroute.v1.BlockedRequest
+	95, // 26: splitroute.v1.AutoStatus.results:type_name -> splitroute.v1.AutoStatus.ResultsEntry
+	96, // 27: splitroute.v1.AutoStatus.speeds:type_name -> splitroute.v1.AutoStatus.SpeedsEntry
+	99, // 28: splitroute.v1.TunnelStatus.since:type_name -> google.protobuf.Timestamp
+	97, // 29: splitroute.v1.TestResponse.results:type_name -> splitroute.v1.TestResponse.ResultsEntry
+	98, // 30: splitroute.v1.ServerCountriesResponse.countries:type_name -> splitroute.v1.ServerCountriesResponse.CountriesEntry
+	47, // 31: splitroute.v1.TrafficResponse.buckets:type_name -> splitroute.v1.TrafficBucket
+	52, // 32: splitroute.v1.TrafficResponse.speeds:type_name -> splitroute.v1.SpeedSample
+	51, // 33: splitroute.v1.TrafficResponse.session:type_name -> splitroute.v1.TrafficSession
+	50, // 34: splitroute.v1.UsageResponse.entries:type_name -> splitroute.v1.UsageEntry
+	60, // 35: splitroute.v1.ConnectionsResponse.connections:type_name -> splitroute.v1.Connection
+	59, // 36: splitroute.v1.ConnectionsResponse.blocked:type_name -> splitroute.v1.BlockedRequest
+	75, // 37: splitroute.v1.Nodes.nodes:type_name -> splitroute.v1.Node
+	76, // 38: splitroute.v1.Nodes.skipped:type_name -> splitroute.v1.Skipped
+	23, // 39: splitroute.v1.CheckRulesRequest.rules:type_name -> splitroute.v1.RuleSpec
+	85, // 40: splitroute.v1.CanonEntriesResponse.canon:type_name -> splitroute.v1.Canon
+	25, // 41: splitroute.v1.WatchEvent.status:type_name -> splitroute.v1.StatusResponse
+	52, // 42: splitroute.v1.WatchEvent.speed:type_name -> splitroute.v1.SpeedSample
+	89, // 43: splitroute.v1.WatchEvent.heartbeat:type_name -> splitroute.v1.Heartbeat
+	88, // 44: splitroute.v1.WatchEvent.auto_test:type_name -> splitroute.v1.AutoTest
+	42, // 45: splitroute.v1.AutoTest.result:type_name -> splitroute.v1.TestResult
+	42, // 46: splitroute.v1.TestEvent.result:type_name -> splitroute.v1.TestResult
+	35, // 47: splitroute.v1.StatusResponse.TunnelsEntry.value:type_name -> splitroute.v1.TunnelStatus
+	29, // 48: splitroute.v1.StatusResponse.TestedEntry.value:type_name -> splitroute.v1.TestRecord
+	27, // 49: splitroute.v1.StatusResponse.ExitsEntry.value:type_name -> splitroute.v1.ExitInfo
+	42, // 50: splitroute.v1.TestResponse.ResultsEntry.value:type_name -> splitroute.v1.TestResult
+	24, // 51: splitroute.v1.Supervisor.Status:input_type -> splitroute.v1.StatusRequest
+	0,  // 52: splitroute.v1.Supervisor.Apply:input_type -> splitroute.v1.ApplyRequest
+	38, // 53: splitroute.v1.Supervisor.Answer:input_type -> splitroute.v1.AnswerRequest
+	40, // 54: splitroute.v1.Supervisor.Test:input_type -> splitroute.v1.TestRequest
+	43, // 55: splitroute.v1.Supervisor.ServerCountries:input_type -> splitroute.v1.ServerCountriesRequest
+	45, // 56: splitroute.v1.Supervisor.Traffic:input_type -> splitroute.v1.TrafficRequest
+	48, // 57: splitroute.v1.Supervisor.Usage:input_type -> splitroute.v1.UsageRequest
+	53, // 58: splitroute.v1.Supervisor.Logs:input_type -> splitroute.v1.LogsRequest
+	55, // 59: splitroute.v1.Supervisor.RouteTest:input_type -> splitroute.v1.RouteTestRequest
+	57, // 60: splitroute.v1.Supervisor.Connections:input_type -> splitroute.v1.ConnectionsRequest
+	61, // 61: splitroute.v1.Supervisor.CloseConnections:input_type -> splitroute.v1.CloseConnectionsRequest
+	63, // 62: splitroute.v1.Supervisor.ExitIp:input_type -> splitroute.v1.ExitIpRequest
+	32, // 63: splitroute.v1.Supervisor.RunLatency:input_type -> splitroute.v1.RunLatencyRequest
+	68, // 64: splitroute.v1.Supervisor.Restart:input_type -> splitroute.v1.RestartRequest
+	86, // 65: splitroute.v1.Supervisor.Watch:input_type -> splitroute.v1.WatchRequest
+	90, // 66: splitroute.v1.Supervisor.TestStream:input_type -> splitroute.v1.TestStreamRequest
+	66, // 67: splitroute.v1.Supervisor.SpeedTest:input_type -> splitroute.v1.SpeedTestRequest
+	65, // 68: splitroute.v1.Supervisor.DirectIp:input_type -> splitroute.v1.DirectIpRequest
+	10, // 69: splitroute.v1.Supervisor.WarpAccount:input_type -> splitroute.v1.WarpAccountRequest
+	12, // 70: splitroute.v1.Supervisor.WarpInfo:input_type -> splitroute.v1.WarpInfoRequest
+	14, // 71: splitroute.v1.Supervisor.WarpRemove:input_type -> splitroute.v1.WarpRemoveRequest
+	16, // 72: splitroute.v1.Supervisor.WarpScan:input_type -> splitroute.v1.WarpScanRequest
+	18, // 73: splitroute.v1.Supervisor.CheckNetwork:input_type -> splitroute.v1.CheckNetworkRequest
+	71, // 74: splitroute.v1.Tools.CheckProfile:input_type -> splitroute.v1.CheckProfileRequest
+	73, // 75: splitroute.v1.Tools.ParseLinks:input_type -> splitroute.v1.ParseLinksRequest
+	77, // 76: splitroute.v1.Tools.ParseEntries:input_type -> splitroute.v1.ParseEntriesRequest
+	79, // 77: splitroute.v1.Tools.CheckRules:input_type -> splitroute.v1.CheckRulesRequest
+	81, // 78: splitroute.v1.Tools.CheckRuleSet:input_type -> splitroute.v1.CheckRuleSetRequest
+	83, // 79: splitroute.v1.Tools.CanonEntries:input_type -> splitroute.v1.CanonEntriesRequest
+	25, // 80: splitroute.v1.Supervisor.Status:output_type -> splitroute.v1.StatusResponse
+	1,  // 81: splitroute.v1.Supervisor.Apply:output_type -> splitroute.v1.ApplyResponse
+	39, // 82: splitroute.v1.Supervisor.Answer:output_type -> splitroute.v1.AnswerResponse
+	41, // 83: splitroute.v1.Supervisor.Test:output_type -> splitroute.v1.TestResponse
+	44, // 84: splitroute.v1.Supervisor.ServerCountries:output_type -> splitroute.v1.ServerCountriesResponse
+	46, // 85: splitroute.v1.Supervisor.Traffic:output_type -> splitroute.v1.TrafficResponse
+	49, // 86: splitroute.v1.Supervisor.Usage:output_type -> splitroute.v1.UsageResponse
+	54, // 87: splitroute.v1.Supervisor.Logs:output_type -> splitroute.v1.LogsResponse
+	56, // 88: splitroute.v1.Supervisor.RouteTest:output_type -> splitroute.v1.RouteResult
+	58, // 89: splitroute.v1.Supervisor.Connections:output_type -> splitroute.v1.ConnectionsResponse
+	62, // 90: splitroute.v1.Supervisor.CloseConnections:output_type -> splitroute.v1.CloseConnectionsResponse
+	64, // 91: splitroute.v1.Supervisor.ExitIp:output_type -> splitroute.v1.ExitIpResponse
+	33, // 92: splitroute.v1.Supervisor.RunLatency:output_type -> splitroute.v1.RunLatencyResponse
+	69, // 93: splitroute.v1.Supervisor.Restart:output_type -> splitroute.v1.RestartResponse
+	87, // 94: splitroute.v1.Supervisor.Watch:output_type -> splitroute.v1.WatchEvent
+	91, // 95: splitroute.v1.Supervisor.TestStream:output_type -> splitroute.v1.TestEvent
+	67, // 96: splitroute.v1.Supervisor.SpeedTest:output_type -> splitroute.v1.SpeedTestEvent
+	64, // 97: splitroute.v1.Supervisor.DirectIp:output_type -> splitroute.v1.ExitIpResponse
+	11, // 98: splitroute.v1.Supervisor.WarpAccount:output_type -> splitroute.v1.WarpAccountResponse
+	13, // 99: splitroute.v1.Supervisor.WarpInfo:output_type -> splitroute.v1.WarpInfoResponse
+	15, // 100: splitroute.v1.Supervisor.WarpRemove:output_type -> splitroute.v1.WarpRemoveResponse
+	17, // 101: splitroute.v1.Supervisor.WarpScan:output_type -> splitroute.v1.WarpScanEvent
+	19, // 102: splitroute.v1.Supervisor.CheckNetwork:output_type -> splitroute.v1.CheckNetworkResponse
+	72, // 103: splitroute.v1.Tools.CheckProfile:output_type -> splitroute.v1.TunnelCheck
+	74, // 104: splitroute.v1.Tools.ParseLinks:output_type -> splitroute.v1.Nodes
+	78, // 105: splitroute.v1.Tools.ParseEntries:output_type -> splitroute.v1.Entries
+	80, // 106: splitroute.v1.Tools.CheckRules:output_type -> splitroute.v1.CheckRulesResponse
+	82, // 107: splitroute.v1.Tools.CheckRuleSet:output_type -> splitroute.v1.RuleSetInfo
+	84, // 108: splitroute.v1.Tools.CanonEntries:output_type -> splitroute.v1.CanonEntriesResponse
+	80, // [80:109] is the sub-list for method output_type
+	51, // [51:80] is the sub-list for method input_type
+	51, // [51:51] is the sub-list for extension type_name
+	51, // [51:51] is the sub-list for extension extendee
+	0,  // [0:51] is the sub-list for field type_name
 }
 
 func init() { file_splitroute_v1_supervisor_proto_init() }

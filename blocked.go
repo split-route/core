@@ -1,9 +1,11 @@
 package core
 
 import (
+	"cmp"
 	"container/list"
 	"fmt"
 	"net/netip"
+	"slices"
 	"sync"
 	"time"
 
@@ -20,6 +22,10 @@ const (
 	// blockedRetry is how long the same socket's packets count as one attempt: a refused one is sent again by the system, and
 	// sing-box may check it twice.
 	blockedRetry = 5 * time.Second
+	// threatEvery is how often a threat that goes on is reported again: every change of the status is sent to the app.
+	threatEvery = time.Minute
+	// maxThreats is how many of them are reported, the latest ones.
+	maxThreats = 100
 )
 
 // blockedKey is what makes two blocked requests the same one, repeated.
@@ -37,6 +43,8 @@ type blockedEntry struct {
 	count       int64
 	source      netip.AddrPort // the socket counted last
 	counted     time.Time      // when it was
+	told        time.Time      // last and count as Threats reports them
+	toldCount   int64
 }
 
 // blocked remembers the requests that a rule refused, in memory only. sing-box doesn't: it tracks a connection once it has a route.
@@ -99,6 +107,9 @@ func (b *blocked) add(m *adapter.InboundContext, origin config.RuleOrigin, now t
 		if e.source != source || now.Sub(e.counted) >= blockedRetry {
 			e.count, e.source, e.counted = e.count+1, source, now
 		}
+		if now.Sub(e.told) >= threatEvery {
+			e.told, e.toldCount = now, e.count
+		}
 		b.order.MoveToFront(el)
 		return
 	}
@@ -108,7 +119,7 @@ func (b *blocked) add(m *adapter.InboundContext, origin config.RuleOrigin, now t
 		b.order.Remove(oldest)
 	}
 	b.last++
-	b.entries[k] = b.order.PushFront(&blockedEntry{id: b.last, key: k, first: now, last: now, count: 1, source: source, counted: now})
+	b.entries[k] = b.order.PushFront(&blockedEntry{id: b.last, key: k, first: now, last: now, count: 1, source: source, counted: now, told: now, toldCount: 1})
 }
 
 // list is what was blocked at since or later, the latest first.
@@ -121,14 +132,39 @@ func (b *blocked) list(since time.Time, listName func(id string) string) []statu
 		if e.last.Before(since) {
 			break
 		}
-		s := status.Blocked{ID: fmt.Sprintf("%x-%d", b.born, e.id), Network: e.key.network, Host: e.key.host, Port: e.key.port, App: e.key.app, Rule: e.key.rule.Kind,
-			Count: e.count, First: e.first, Last: e.last}
-		if e.key.addr.IsValid() {
-			s.Address = e.key.addr.String()
+		out = append(out, b.of(e, listName))
+	}
+	return out
+}
+
+// of is an entry as others read it.
+func (b *blocked) of(e *blockedEntry, listName func(id string) string) status.Blocked {
+	s := status.Blocked{ID: fmt.Sprintf("%x-%d", b.born, e.id), Network: e.key.network, Host: e.key.host, Port: e.key.port, App: e.key.app, Rule: e.key.rule.Kind,
+		Count: e.count, First: e.first, Last: e.last}
+	if e.key.addr.IsValid() {
+		s.Address = e.key.addr.String()
+	}
+	if e.key.rule.List != "" {
+		s.List = listName(e.key.rule.List)
+	}
+	return s
+}
+
+// threats is what the lists with these IDs refused, in the order first seen, so that it reads the same until there is something to say.
+func (b *blocked) threats(lists []string, listName func(id string) string) []status.Blocked {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	var es []*blockedEntry
+	for el := b.order.Front(); el != nil && len(es) < maxThreats; el = el.Next() {
+		if e := el.Value.(*blockedEntry); slices.Contains(lists, e.key.rule.List) {
+			es = append(es, e)
 		}
-		if e.key.rule.List != "" {
-			s.List = listName(e.key.rule.List)
-		}
+	}
+	slices.SortFunc(es, func(x, y *blockedEntry) int { return cmp.Compare(x.id, y.id) })
+	var out []status.Blocked
+	for _, e := range es {
+		s := b.of(e, listName)
+		s.Last, s.Count = e.told, e.toldCount
 		out = append(out, s)
 	}
 	return out
@@ -136,11 +172,21 @@ func (b *blocked) list(since time.Time, listName func(id string) string) []statu
 
 // Blocked is the requests that rules refused at since or later, the latest first. A restart of the engine keeps them.
 func (e *Instance) Blocked(since time.Time) []status.Blocked {
+	return e.blocked.list(since, e.listNames())
+}
+
+// Threats is the latest requests that the lists with these IDs refused, oldest first. Count and Last are brought up to date at most
+// once a minute, so a program that keeps trying does not change them all the time. A restart of the engine keeps them.
+func (e *Instance) Threats(lists []string) []status.Blocked {
+	return e.blocked.threats(lists, e.listNames())
+}
+
+func (e *Instance) listNames() func(id string) string {
 	e.life.Lock()
+	defer e.life.Unlock()
 	names := make(map[string]string, len(e.cfg.Lists))
 	for _, l := range e.cfg.Lists {
 		names[l.ID] = l.Name
 	}
-	e.life.Unlock()
-	return e.blocked.list(since, func(id string) string { return names[id] })
+	return func(id string) string { return names[id] }
 }

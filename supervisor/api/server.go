@@ -141,8 +141,7 @@ func (s *supervisorServer) Connections(_ context.Context, r *pb.ConnectionsReque
 		out.Connections[i] = p
 	}
 	for _, b := range s.b.Blocked(r.GetClosedSinceMs()) {
-		out.Blocked = append(out.Blocked, &pb.BlockedRequest{Id: b.ID, Network: b.Network, Host: b.Host, Address: b.Address, Port: uint32(b.Port), App: b.App,
-			Rule: b.Rule, List: b.List, Count: b.Count, FirstMs: b.First.UnixMilli(), LastMs: b.Last.UnixMilli()})
+		out.Blocked = append(out.Blocked, blockedToPB(b))
 	}
 	return out, nil
 }

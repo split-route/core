@@ -60,6 +60,15 @@ func (e *fakeEngine) FetchVia(_ context.Context, id, link string, _ int64) ([]by
 	return nil, errors.New("no answer")
 }
 
+// Threats answers with one request for each list it is asked about.
+func (e *fakeEngine) Threats(lists []string) []status.Blocked {
+	var out []status.Blocked
+	for _, id := range lists {
+		out = append(out, status.Blocked{ID: id, List: id})
+	}
+	return out
+}
+
 func (e *fakeEngine) OnDialFail(fn func(string)) { e.mu.Lock(); e.dialFail = fn; e.mu.Unlock() }
 func (e *fakeEngine) Carried() (int64, bool) {
 	e.mu.Lock()

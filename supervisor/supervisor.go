@@ -193,6 +193,7 @@ func (a *Supervisor) Status() api.Status {
 	s.Exit = a.exit.status()
 	s.Exits = a.exits.snapshot()
 	s.Tested = a.tests.snapshot()
+	s.Threats = a.host.threats()
 	a.mu.Lock()
 	s.AppliedAt, s.Lists = a.appliedAt, append([]api.ListCount{}, a.counts...) // never null: the app decodes an array
 	s.Warnings = append(slices.Clone(a.listWarn), warns...)
