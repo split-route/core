@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync"
 	"time"
 
@@ -260,7 +261,42 @@ func (s *supervisorServer) CheckNetwork(ctx context.Context, _ *pb.CheckNetworkR
 		return nil, status.Error(codes.Unimplemented, "this service does not check the network")
 	}
 	n := f.CheckNetwork(ctx)
-	return &pb.CheckNetworkResponse{Network: n.Network, Internet: n.Internet, Dns: n.DNS}, nil
+	return &pb.CheckNetworkResponse{Network: n.Network, Internet: n.Internet, Dns: n.DNS, Portal: n.Portal, ClockOffSec: int64(n.ClockOff / time.Second)}, nil
+}
+
+func (s *supervisorServer) TryServers(r *pb.TryServersRequest, st grpc.ServerStreamingServer[pb.TestEvent]) error {
+	t, ok := s.b.(ServerTrier)
+	if !ok {
+		return status.Error(codes.Unimplemented, "this service does not try servers")
+	}
+	snap, err := snapshotFromPB(&pb.Snapshot{Tunnels: r.GetTunnels(), TlsFingerprint: r.GetTlsFingerprint(), TlsFragment: r.GetTlsFragment(), TlsRecordFragment: r.GetTlsRecordFragment()})
+	if err == nil {
+		err = snap.Validate()
+	}
+	if err == nil && len(r.GetIds()) > MaxTries {
+		err = fmt.Errorf("%d servers to try; the limit is %d", len(r.GetIds()), MaxTries)
+	}
+	if err != nil {
+		return fail(codes.InvalidArgument, err)
+	}
+	ctx, cancel := context.WithCancel(st.Context())
+	defer cancel()
+	var sendErr error
+	err = t.TryServers(ctx, snap, r.GetIds(), func(id string, t TestResult) {
+		if sendErr != nil {
+			return
+		}
+		if sendErr = st.Send(&pb.TestEvent{Id: id, Result: &pb.TestResult{Ms: int32(t.MS), Error: t.Error, Detail: t.Detail}}); sendErr != nil {
+			cancel()
+		}
+	})
+	if sendErr != nil {
+		return sendErr
+	}
+	if err != nil {
+		return fail(codes.FailedPrecondition, err)
+	}
+	return nil
 }
 
 func (s *supervisorServer) SpeedTest(_ *pb.SpeedTestRequest, st grpc.ServerStreamingServer[pb.SpeedTestEvent]) error {

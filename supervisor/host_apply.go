@@ -3,12 +3,14 @@ package supervisor
 // Building the engine's configuration from what is wanted and (re)starting the engine with it, a moment after the last change.
 
 import (
+	"errors"
 	"fmt"
 	"regexp"
 	"slices"
 	"strings"
 	"time"
 
+	"github.com/split-route/core"
 	"github.com/split-route/core/config"
 	"github.com/split-route/core/rules"
 	"github.com/split-route/core/supervisor/api"
@@ -98,12 +100,19 @@ func (h *host) applyLocked() {
 			h.syncSystemDNSLocked()
 			return
 		}
-		h.discardLocked() // a failed (re)start leaves the engine stopped
-		if m := badTunnelRE.FindStringSubmatch(err.Error()); m != nil {
-			if i := h.wantedIndex(m[1]); i >= 0 {
-				h.failLocked(m[1], err.Error())
-				continue
-			}
+		bad := ""
+		if m := badTunnelRE.FindStringSubmatch(err.Error()); m != nil && h.wantedIndex(m[1]) >= 0 {
+			bad = m[1]
+		}
+		// A failed (re)start leaves the engine stopped. One that turned the config down first still runs with the old one, and goes on
+		// while the server at fault is left out.
+		var rejected *core.RejectedError
+		if bad == "" || !errors.As(err, &rejected) {
+			h.discardLocked()
+		}
+		if bad != "" {
+			h.failLocked(bad, err.Error())
+			continue
 		}
 		if in := h.inboundLocked(); in.Mode == "tun" && in.Port != 0 && strings.Contains(err.Error(), "proxy-in") {
 			h.proxyErr = err.Error() // the VPN matters more than sharing it: go on with the tun alone

@@ -4,7 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"net/http"
 	"os"
+	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -42,26 +46,42 @@ func (a *Supervisor) WarpScan(ctx context.Context, keys []byte, serverName strin
 		return errors.New("WARP has no account on this device")
 	}
 	h := a.host
+	return h.runScan(ctx, func() error {
+		if h.vpnOn {
+			return errors.New("turn the VPN off first")
+		}
+		return nil
+	}, func(ctx context.Context, cfg config.Config) error {
+		return h.scanWarp(ctx, cfg, all, warp.Settings{ServerName: serverName}, keys, emit)
+	})
+}
+
+// runScan runs one search at a time, with the config its engine starts from. allowed, called with h.mu held, may refuse it.
+func (h *host) runScan(ctx context.Context, allowed func() error, run func(context.Context, config.Config) error) error {
 	h.mu.Lock()
+	var no error
 	switch {
 	case h.closed:
-		h.mu.Unlock()
-		return errors.New("the service is stopping")
-	case h.vpnOn:
-		h.mu.Unlock()
-		return errors.New("turn the VPN off first")
+		no = errors.New("the service is stopping")
 	case h.scan != nil:
-		h.mu.Unlock()
-		return errors.New("a search is already running")
+		no = errors.New("a search is already running")
+	default:
+		no = allowed()
 	}
-	h.discardLocked() // one that is on its way out
+	if no != nil {
+		h.mu.Unlock()
+		return no
+	}
+	if !h.vpnOn {
+		h.discardLocked() // one that is on its way out
+	}
 	ctx, stop := context.WithCancel(ctx)
 	s := &warpScan{stop: stop, done: make(chan struct{})}
 	h.scan = s
 	cfg := config.Config{WorkDir: h.workDir + "-scan", Inbound: config.Inbound{Mode: "none"}, Log: config.Log{Level: "error"},
 		TLSFragment: h.tlsFrag, TLSRecordFragment: h.tlsRecord}
 	h.mu.Unlock()
-	err := h.scanWarp(ctx, cfg, all, warp.Settings{ServerName: serverName}, keys, emit)
+	err := run(ctx, cfg)
 	stopped := ctx.Err() != nil
 	stop()
 	close(s.done)
@@ -86,23 +106,42 @@ func (h *host) scanWarp(ctx context.Context, cfg config.Config, all []warp.Candi
 		id := fmt.Sprintf("c%d", i)
 		cfg.Tunnels = append(cfg.Tunnels, config.Tunnel{ID: id, Name: id, Protocol: w.Protocol, Options: w.Options})
 	}
+	done := 0
+	return h.tryEach(ctx, cfg, len(all), func(i int) string { return cfg.Tunnels[i].ID }, func(i int, r api.TestResult) {
+		done++
+		emit(api.WarpPlace{Done: done, Total: len(all), Protocol: all[i].Protocol, Server: all[i].Server, Port: all[i].Port, MS: r.MS})
+	})
+}
+
+// startScratch starts an engine beside the host's own. Its work directory is the caller's to remove.
+func (h *host) startScratch(cfg config.Config) (Engine, error) {
 	if err := os.MkdirAll(cfg.WorkDir, 0o700); err != nil {
-		return err
+		return nil, err
 	}
-	defer os.RemoveAll(cfg.WorkDir)
 	eng, err := h.newEngine(cfg)
+	if err != nil {
+		return nil, err
+	}
+	if err := eng.Start(); err != nil {
+		eng.Close()
+		return nil, err
+	}
+	return eng, nil
+}
+
+// tryEach starts an engine with cfg, sends a request through each of its n tunnels named by id, a few at a time, and hands emit each result,
+// one at a time.
+func (h *host) tryEach(ctx context.Context, cfg config.Config, n int, id func(int) string, emit func(int, api.TestResult)) error {
+	defer os.RemoveAll(cfg.WorkDir)
+	eng, err := h.startScratch(cfg)
 	if err != nil {
 		return err
 	}
 	defer eng.Close()
-	if err := eng.Start(); err != nil {
-		return err
-	}
 	var wg sync.WaitGroup
 	var mu sync.Mutex
-	done := 0
 	sem := make(chan struct{}, scanParallelism)
-	for i, c := range all {
+	for i := range n {
 		select {
 		case sem <- struct{}{}:
 		case <-ctx.Done():
@@ -116,41 +155,52 @@ func (h *host) scanWarp(ctx context.Context, cfg config.Config, all []warp.Candi
 			defer func() { <-sem }()
 			tctx, cancel := context.WithTimeout(ctx, scanTimeout)
 			defer cancel()
-			took := make(chan time.Duration, 1)
+			got := make(chan api.TestResult, 1)
 			go func() { // a dial that ignores its deadline must not hold up the search, or the VPN that waits for its end
-				d, err := eng.Test(tctx, cfg.Tunnels[i].ID, testURLOpenVPN)
+				d, err := eng.Test(tctx, id(i), testURLOpenVPN)
 				if err != nil {
-					d = 0
+					got <- testFailure(tctx, err)
+					return
 				}
-				took <- d
+				got <- api.TestResult{MS: int(d.Milliseconds())}
 			}()
-			var d time.Duration
+			var r api.TestResult
 			select {
-			case d = <-took:
+			case r = <-got:
 			case <-tctx.Done():
+				r = api.TestResult{Error: "Timeout"}
 			}
 			if ctx.Err() != nil {
 				return
 			}
 			mu.Lock()
 			defer mu.Unlock()
-			done++
-			emit(api.WarpPlace{Done: done, Total: len(all), Protocol: c.Protocol, Server: c.Server, Port: c.Port, MS: int(d.Milliseconds())})
+			emit(i, r)
 		}()
 	}
 	wg.Wait()
 	return nil
 }
 
-// CheckNetwork is what works without the VPN, asked around it: a network, a connection to the internet, and looking up a name.
+// CheckNetwork is what works without the VPN, asked around it: a network, a connection to the internet, looking up a name, and what the
+// network does to a web page.
 func (a *Supervisor) CheckNetwork(ctx context.Context) (n api.NetworkCheck) {
 	bound, err := a.net.PhysicalInterface()
 	if n.Network = err == nil; !n.Network {
 		return n
 	}
 	var wg sync.WaitGroup
-	wg.Add(2)
+	wg.Add(3)
 	go func() { defer wg.Done(); n.Internet = latencyMeasurer{a}.online("") }()
+	go func() {
+		defer wg.Done()
+		ctx, cancel := context.WithTimeout(ctx, 2*scanTimeout)
+		defer cancel()
+		n.Portal, n.ClockOff = askPages(ctx, &http.Client{
+			Transport:     &http.Transport{DisableKeepAlives: true, DialContext: a.directDial(bound)},
+			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }, // a sign-in page is mostly behind one
+		}, knownPages)
+	}()
 	go func() {
 		defer wg.Done()
 		ctx, cancel := context.WithTimeout(ctx, 2*scanTimeout)
@@ -160,4 +210,48 @@ func (a *Supervisor) CheckNetwork(ctx context.Context) (n api.NetworkCheck) {
 	}()
 	wg.Wait()
 	return n
+}
+
+// knownPages are plain pages whose answer is known: a network that wants a sign-in first answers in their place.
+var knownPages = []knownPage{
+	{"http://captive.apple.com/hotspot-detect.html", http.StatusOK, "Success"},
+	{"http://connectivitycheck.gstatic.com/generate_204", http.StatusNoContent, ""},
+}
+
+type knownPage struct {
+	url  string
+	code int
+	has  string
+}
+
+// askPages asks every page. portal is that all of them were answered, and none as it should be: one alone may be a filter. off is how far the
+// clock is ahead by the right answer nearest to it, 0 when there is none: an answer out of a cache is older than now, by its Age or by more.
+func askPages(ctx context.Context, client *http.Client, pages []knownPage) (portal bool, off time.Duration) {
+	wrong, timed := 0, false
+	for _, p := range pages {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, p.url, nil)
+		if err != nil {
+			return false, off
+		}
+		resp, err := client.Do(req)
+		if err != nil {
+			continue
+		}
+		body, err := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		resp.Body.Close()
+		if err != nil {
+			continue
+		}
+		if resp.StatusCode != p.code || !strings.Contains(string(body), p.has) {
+			wrong++
+			continue
+		}
+		if at, err := http.ParseTime(resp.Header.Get("Date")); err == nil {
+			age, _ := strconv.Atoi(resp.Header.Get("Age")) // 0 without one
+			if d := time.Since(at.Add(time.Duration(age) * time.Second)); !timed || d.Abs() < off.Abs() {
+				off, timed = d, true
+			}
+		}
+	}
+	return wrong > 0 && wrong == len(pages), off
 }

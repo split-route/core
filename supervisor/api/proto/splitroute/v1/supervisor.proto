@@ -58,6 +58,10 @@ service Supervisor {
   rpc WarpScan(WarpScanRequest) returns (stream WarpScanEvent);
   // CheckNetwork (API rev 48) is what works around the VPN.
   rpc CheckNetwork(CheckNetworkRequest) returns (CheckNetworkResponse);
+  // TryServers (API rev 51) sends a request through each of the given servers, with an engine of its own, and streams each result as it is
+  // known: with the VPN on or off, and nothing of the running connection changes. A server that signs in is refused (a login may be one
+  // connection, or lock the account). Not with WARP before the servers, whose address it would show. One runs at a time.
+  rpc TryServers(TryServersRequest) returns (stream TestEvent);
 }
 
 // Tools are stateless: the parsers live in the core, so the app asks. They need no engine.
@@ -228,6 +232,15 @@ message CheckNetworkResponse {
   bool network = 1; // there is one
   bool internet = 2; // something on the internet takes a connection
   bool dns = 3; // a name can be looked up
+  bool portal = 4; // web pages are answered by the network itself: it wants a sign-in first (API rev 51)
+  int64 clock_off_sec = 5; // how far this device's clock is ahead of the internet's, negative behind; 0 when that isn't known (API rev 51)
+}
+message TryServersRequest {
+  repeated TunnelSpec tunnels = 1; // the servers, and the ones they go through
+  repeated string ids = 2; // which of them to try
+  string tls_fingerprint = 3; // these as in Snapshot
+  bool tls_fragment = 4;
+  bool tls_record_fragment = 5;
 }
 
 message TunSpec {

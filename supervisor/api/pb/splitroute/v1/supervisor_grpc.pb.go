@@ -51,6 +51,7 @@ const (
 	Supervisor_WarpRemove_FullMethodName       = "/splitroute.v1.Supervisor/WarpRemove"
 	Supervisor_WarpScan_FullMethodName         = "/splitroute.v1.Supervisor/WarpScan"
 	Supervisor_CheckNetwork_FullMethodName     = "/splitroute.v1.Supervisor/CheckNetwork"
+	Supervisor_TryServers_FullMethodName       = "/splitroute.v1.Supervisor/TryServers"
 )
 
 // SupervisorClient is the client API for Supervisor service.
@@ -100,6 +101,10 @@ type SupervisorClient interface {
 	WarpScan(ctx context.Context, in *WarpScanRequest, opts ...grpc.CallOption) (grpc.ServerStreamingClient[WarpScanEvent], error)
 	// CheckNetwork (API rev 48) is what works around the VPN.
 	CheckNetwork(ctx context.Context, in *CheckNetworkRequest, opts ...grpc.CallOption) (*CheckNetworkResponse, error)
+	// TryServers (API rev 51) sends a request through each of the given servers, with an engine of its own, and streams each result as it is
+	// known: with the VPN on or off, and nothing of the running connection changes. A server that signs in is refused (a login may be one
+	// connection, or lock the account). Not with WARP before the servers, whose address it would show. One runs at a time.
+	TryServers(ctx context.Context, in *TryServersRequest, opts ...grpc.CallOption) (grpc.ServerStreamingClient[TestEvent], error)
 }
 
 type supervisorClient struct {
@@ -376,6 +381,25 @@ func (c *supervisorClient) CheckNetwork(ctx context.Context, in *CheckNetworkReq
 	return out, nil
 }
 
+func (c *supervisorClient) TryServers(ctx context.Context, in *TryServersRequest, opts ...grpc.CallOption) (grpc.ServerStreamingClient[TestEvent], error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	stream, err := c.cc.NewStream(ctx, &Supervisor_ServiceDesc.Streams[4], Supervisor_TryServers_FullMethodName, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	x := &grpc.GenericClientStream[TryServersRequest, TestEvent]{ClientStream: stream}
+	if err := x.ClientStream.SendMsg(in); err != nil {
+		return nil, err
+	}
+	if err := x.ClientStream.CloseSend(); err != nil {
+		return nil, err
+	}
+	return x, nil
+}
+
+// This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
+type Supervisor_TryServersClient = grpc.ServerStreamingClient[TestEvent]
+
 // SupervisorServer is the server API for Supervisor service.
 // All implementations must embed UnimplementedSupervisorServer
 // for forward compatibility.
@@ -423,6 +447,10 @@ type SupervisorServer interface {
 	WarpScan(*WarpScanRequest, grpc.ServerStreamingServer[WarpScanEvent]) error
 	// CheckNetwork (API rev 48) is what works around the VPN.
 	CheckNetwork(context.Context, *CheckNetworkRequest) (*CheckNetworkResponse, error)
+	// TryServers (API rev 51) sends a request through each of the given servers, with an engine of its own, and streams each result as it is
+	// known: with the VPN on or off, and nothing of the running connection changes. A server that signs in is refused (a login may be one
+	// connection, or lock the account). Not with WARP before the servers, whose address it would show. One runs at a time.
+	TryServers(*TryServersRequest, grpc.ServerStreamingServer[TestEvent]) error
 	mustEmbedUnimplementedSupervisorServer()
 }
 
@@ -501,6 +529,9 @@ func (UnimplementedSupervisorServer) WarpScan(*WarpScanRequest, grpc.ServerStrea
 }
 func (UnimplementedSupervisorServer) CheckNetwork(context.Context, *CheckNetworkRequest) (*CheckNetworkResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method CheckNetwork not implemented")
+}
+func (UnimplementedSupervisorServer) TryServers(*TryServersRequest, grpc.ServerStreamingServer[TestEvent]) error {
+	return status.Errorf(codes.Unimplemented, "method TryServers not implemented")
 }
 func (UnimplementedSupervisorServer) mustEmbedUnimplementedSupervisorServer() {}
 func (UnimplementedSupervisorServer) testEmbeddedByValue()                    {}
@@ -909,6 +940,17 @@ func _Supervisor_CheckNetwork_Handler(srv interface{}, ctx context.Context, dec 
 	return interceptor(ctx, in, info, handler)
 }
 
+func _Supervisor_TryServers_Handler(srv interface{}, stream grpc.ServerStream) error {
+	m := new(TryServersRequest)
+	if err := stream.RecvMsg(m); err != nil {
+		return err
+	}
+	return srv.(SupervisorServer).TryServers(m, &grpc.GenericServerStream[TryServersRequest, TestEvent]{ServerStream: stream})
+}
+
+// This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
+type Supervisor_TryServersServer = grpc.ServerStreamingServer[TestEvent]
+
 // Supervisor_ServiceDesc is the grpc.ServiceDesc for Supervisor service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -1012,6 +1054,11 @@ var Supervisor_ServiceDesc = grpc.ServiceDesc{
 		{
 			StreamName:    "WarpScan",
 			Handler:       _Supervisor_WarpScan_Handler,
+			ServerStreams: true,
+		},
+		{
+			StreamName:    "TryServers",
+			Handler:       _Supervisor_TryServers_Handler,
 			ServerStreams: true,
 		},
 	},

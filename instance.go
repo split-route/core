@@ -11,6 +11,8 @@ import (
 	"net/url"
 	"os"
 	"reflect"
+	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -159,6 +161,56 @@ func (e *Instance) SetRestartGuard(hold, release func()) {
 	e.guardHold, e.guardRelease = hold, release
 }
 
+// outboundIndexRE is how sing-box names what it could not read ("outbounds[2].tls...") or create ("initialize outbound[2]").
+var outboundIndexRE = regexp.MustCompile(`\b(outbound|endpoint)s?\[(\d+)\]`)
+
+// nameOutbound puts the tag in the place of the index in an error about an outbound or endpoint of built, so that the host can tell which
+// server it is (see the supervisor's badTunnelRE) and run the others.
+func nameOutbound(err error, built []byte) error {
+	msg := err.Error()
+	m := outboundIndexRE.FindStringSubmatchIndex(msg)
+	if m == nil {
+		return err
+	}
+	type tagged struct {
+		Tag string `json:"tag"`
+	}
+	var c struct {
+		Outbounds []tagged `json:"outbounds"`
+		Endpoints []tagged `json:"endpoints"`
+	}
+	i, bad := strconv.Atoi(msg[m[4]:m[5]])
+	if bad != nil || json.Unmarshal(built, &c) != nil {
+		return err
+	}
+	list := c.Outbounds
+	if msg[m[2]:m[3]] == "endpoint" {
+		list = c.Endpoints
+	}
+	if i >= len(list) || list[i].Tag == "" {
+		return err
+	}
+	return errors.New(msg[:m[4]] + list[i].Tag + msg[m[5]:])
+}
+
+// parseOptions reads built as sing-box does; ctx is newContext's.
+func parseOptions(ctx context.Context, built []byte) (opts option.Options, err error) {
+	if err := json.UnmarshalContext(ctx, built, &opts); err != nil {
+		err = nameOutbound(err, built)
+		if strings.Contains(err.Error(), "unknown") {
+			return opts, fmt.Errorf("%w (is the app built with the sing-box tags %s?)", err, config.RequiredTags)
+		}
+		return opts, fmt.Errorf("sing-box config: %w", err)
+	}
+	return opts, nil
+}
+
+// RejectedError is a config that Reload turned down before it touched the running engine, which goes on with the one it had.
+type RejectedError struct{ Err error }
+
+func (e *RejectedError) Error() string { return e.Err.Error() }
+func (e *RejectedError) Unwrap() error { return e.Err }
+
 func (e *Instance) start() error {
 	if e.inst != nil {
 		return errors.New("the engine is already running")
@@ -205,16 +257,13 @@ func (e *Instance) start() error {
 	if e.platform != nil {
 		service.MustRegister[adapter.PlatformInterface](ctx, e.platform)
 	}
-	var opts option.Options
-	if err := json.UnmarshalContext(ctx, built, &opts); err != nil {
-		if strings.Contains(err.Error(), "unknown") {
-			return fmt.Errorf("%w (is the app built with the sing-box tags %s?)", err, config.RequiredTags)
-		}
-		return fmt.Errorf("sing-box config: %w", err)
+	opts, err := parseOptions(ctx, built)
+	if err != nil {
+		return err
 	}
 	inst, err := box.New(box.Options{Context: ctx, Options: opts, PlatformLogWriter: logWriter{e}})
 	if err != nil {
-		return fmt.Errorf("sing-box: %w", err)
+		return fmt.Errorf("sing-box: %w", nameOutbound(err, built))
 	}
 	// Only when asked for: a tracker is attached before Start (sing-box can't add one to a running router, or remove one), so
 	// an engine that doesn't record carries none.
@@ -457,7 +506,8 @@ func (e *Instance) Close() error {
 // as the running one (an edit to names, or to a list's entries, which are in
 // rule-set files) nothing restarts; otherwise a running engine stops and starts
 // again, which reconnects every tunnel. It reports whether it restarted. A
-// config that fails validation changes nothing.
+// config that fails validation changes nothing, nor does one sing-box can't
+// read (a RejectedError).
 func (e *Instance) Reload(cfg config.Config) (restarted bool, err error) {
 	e.life.Lock()
 	defer e.life.Unlock()
@@ -480,6 +530,13 @@ func (e *Instance) reload(cfg config.Config) (restarted bool, err error) {
 	// address: nothing would pass until WireGuard gives it up, 15 seconds later. A restart makes a new one in about a second.
 	if w := cfg.Warp; same && w != nil && w.After && w.Protocol == "wireguard" && (defaultID(cfg) != defaultID(e.cfg) || !reflect.DeepEqual(cfg.Pool, e.cfg.Pool)) {
 		same = false
+	}
+	if e.inst != nil && !same {
+		// Read before the engine stops: a server with broken options must not cost the connections of the others.
+		ctx, _ := newContext(cfg.DNS)
+		if _, err := parseOptions(ctx, built); err != nil {
+			return false, &RejectedError{err}
+		}
 	}
 	if same && e.stats != nil {
 		e.stats.setEnabled(cfg.Stats)

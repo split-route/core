@@ -8,6 +8,7 @@ package api
 
 import (
 	"context"
+	"time"
 
 	"github.com/split-route/core/config"
 	"github.com/split-route/core/status"
@@ -101,7 +102,22 @@ type WarpPlace struct {
 }
 
 // NetworkCheck is what works without the VPN.
-type NetworkCheck struct{ Network, Internet, DNS bool }
+type NetworkCheck struct {
+	Network, Internet, DNS bool
+	// Portal is a network that answers web pages itself, for a sign-in. ClockOff is how far the clock is ahead, 0 when that isn't known.
+	Portal   bool
+	ClockOff time.Duration
+}
+
+// MaxTries is how many servers one TryServers tries.
+const MaxTries = 64
+
+// ServerTrier is what a backend needs for TryServers (API rev 51).
+type ServerTrier interface {
+	// TryServers tries the servers named by ids among s.Tunnels, with s's TLS settings; the rest of s is not looked at. emit is called by one
+	// goroutine at a time.
+	TryServers(ctx context.Context, s Snapshot, ids []string, emit func(id string, r TestResult)) error
+}
 
 // Finder is what a backend needs for WarpScan and CheckNetwork (API rev 48).
 type Finder interface {
