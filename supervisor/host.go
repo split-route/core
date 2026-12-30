@@ -113,6 +113,7 @@ type host struct {
 	pool      *config.Pool    // auto select's per-connection set sharing the default route; nil for none
 	blockQUIC bool            // refuse QUIC no list matched
 	blockSTUN bool            // refuse STUN
+	blockDNS  bool            // refuse encrypted DNS (config.Config.BlockDNSBypass)
 	blockIPv6 bool            // refuse IPv6
 	exclude   []string        // Android applications the tun leaves out (config.Config.ExcludeApps)
 	ordered   bool            // lists apply in their order and route the LAN (config.Config.Ordered)
@@ -345,6 +346,17 @@ func (h *host) listsCopy() []hostList {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	return slices.Clone(h.lists)
+}
+
+// setBlockDNSBypass turns the rules that refuse encrypted DNS on or off; a change restarts the engine.
+func (h *host) setBlockDNSBypass(on bool) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.blockDNS == on {
+		return
+	}
+	h.blockDNS = on
+	h.scheduleLocked()
 }
 
 // setBlockIPv6 turns the IPv6 rules on or off; a change restarts the engine.

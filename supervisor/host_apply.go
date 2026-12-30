@@ -193,7 +193,7 @@ func (h *host) buildLocked() config.Config {
 	if inbound.Mode == "" || inbound.Mode == "tun" { // the stack and the MTU are the tun's
 		inbound.Stack, inbound.MTU = h.tunStack, h.tunMTU
 	}
-	cfg := config.Config{WorkDir: h.workDir, Default: h.selected, BlockQUIC: h.blockQUIC, BlockSTUN: h.blockSTUN, BlockIPv6: h.blockIPv6, ExcludeApps: h.exclude, TunExclude: h.tunExcl, Ordered: h.ordered, Stats: h.stats, TLSFingerprint: h.tlsPrint, TLSFragment: h.tlsFrag, TLSRecordFragment: h.tlsRecord, Inbound: inbound,
+	cfg := config.Config{WorkDir: h.workDir, Default: h.selected, BlockQUIC: h.blockQUIC, BlockSTUN: h.blockSTUN, BlockDNSBypass: h.blockDNS, BlockIPv6: h.blockIPv6, ExcludeApps: h.exclude, TunExclude: h.tunExcl, Ordered: h.ordered, Stats: h.stats, TLSFingerprint: h.tlsPrint, TLSFragment: h.tlsFrag, TLSRecordFragment: h.tlsRecord, Inbound: inbound,
 		DNS: h.dns, UDPNAT: h.udpNAT, Warp: h.warp, Log: config.Log{Level: "warn"}} // of what is written to the log file: "info" has a line for every connection, with where it went
 	byName := map[string]string{}
 	blocked := h.blockedLocked()

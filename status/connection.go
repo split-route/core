@@ -28,7 +28,7 @@ type Connection struct {
 }
 
 // Blocked is a request that a rule refused, and how often it was made. Host, Address, App, Rule and List are as in [Connection]; Rule can
-// also be "stun", "ipv6" or "quic", the settings that block those.
+// also be "stun", "dns_bypass", "ipv6" or "quic", the settings that block those.
 type Blocked struct {
 	ID                     string
 	Network, Host, Address string

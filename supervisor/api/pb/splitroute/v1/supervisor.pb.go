@@ -138,6 +138,7 @@ type Snapshot struct {
 	Proxy             *ProxySpec             `protobuf:"bytes,19,opt,name=proxy,proto3" json:"proxy,omitempty"`                                                     // set: a local proxy instead of the tun (API rev 29; an older service ignores it and runs the tun)
 	Warp              *WarpSpec              `protobuf:"bytes,26,opt,name=warp,proto3" json:"warp,omitempty"`                                                       // set: Cloudflare WARP after or before the servers (API rev 48; an older service ignores it, so everything goes without WARP)
 	ExcludeApps       []string               `protobuf:"bytes,25,rep,name=exclude_apps,json=excludeApps,proto3" json:"exclude_apps,omitempty"`                      // API rev 39: Android applications (package names) kept out of the VPN altogether; other systems ignore it
+	BlockDnsBypass    bool                   `protobuf:"varint,29,opt,name=block_dns_bypass,json=blockDnsBypass,proto3" json:"block_dns_bypass,omitempty"`          // API rev 52: refuse the encrypted DNS that applications ask by themselves (tun only; an older service ignores it)
 	Usage             bool                   `protobuf:"varint,28,opt,name=usage,proto3" json:"usage,omitempty"`                                                    // API rev 49: record which program, site and server the traffic belonged to; off deletes what was recorded
 	Ordered           bool                   `protobuf:"varint,24,opt,name=ordered,proto3" json:"ordered,omitempty"`                                                // API rev 38: lists apply in the order sent (first match wins), and the LAN goes where they send it (an older service applies block, direct, then tunnel lists, and keeps the LAN direct)
 	unknownFields     protoimpl.UnknownFields
@@ -347,6 +348,13 @@ func (x *Snapshot) GetExcludeApps() []string {
 		return x.ExcludeApps
 	}
 	return nil
+}
+
+func (x *Snapshot) GetBlockDnsBypass() bool {
+	if x != nil {
+		return x.BlockDnsBypass
+	}
+	return false
 }
 
 func (x *Snapshot) GetUsage() bool {
@@ -6555,7 +6563,7 @@ const file_splitroute_v1_supervisor_proto_rawDesc = "" +
 	"\x1esplitroute/v1/supervisor.proto\x12\rsplitroute.v1\x1a\x1fgoogle/protobuf/timestamp.proto\"C\n" +
 	"\fApplyRequest\x123\n" +
 	"\bsnapshot\x18\x01 \x01(\v2\x17.splitroute.v1.SnapshotR\bsnapshot\"\x0f\n" +
-	"\rApplyResponse\"\xf6\a\n" +
+	"\rApplyResponse\"\xa0\b\n" +
 	"\bSnapshot\x12\x10\n" +
 	"\x03vpn\x18\x01 \x01(\bR\x03vpn\x12\x19\n" +
 	"\blists_on\x18\x02 \x01(\bR\alistsOn\x12\x1a\n" +
@@ -6586,7 +6594,8 @@ const file_splitroute_v1_supervisor_proto_rawDesc = "" +
 	"\x04auto\x18\x16 \x01(\v2\x17.splitroute.v1.AutoSpecR\x04auto\x12.\n" +
 	"\x05proxy\x18\x13 \x01(\v2\x18.splitroute.v1.ProxySpecR\x05proxy\x12+\n" +
 	"\x04warp\x18\x1a \x01(\v2\x17.splitroute.v1.WarpSpecR\x04warp\x12!\n" +
-	"\fexclude_apps\x18\x19 \x03(\tR\vexcludeApps\x12\x14\n" +
+	"\fexclude_apps\x18\x19 \x03(\tR\vexcludeApps\x12(\n" +
+	"\x10block_dns_bypass\x18\x1d \x01(\bR\x0eblockDnsBypass\x12\x14\n" +
 	"\x05usage\x18\x1c \x01(\bR\x05usage\x12\x18\n" +
 	"\aordered\x18\x18 \x01(\bR\aorderedJ\x04\b\f\x10\rR\tbootstrap\";\n" +
 	"\tFinalSpec\x12\x16\n" +

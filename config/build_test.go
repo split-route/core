@@ -3,6 +3,7 @@ package config
 import (
 	"encoding/json"
 	"fmt"
+	"net/netip"
 	"reflect"
 	"strings"
 	"testing"
@@ -638,6 +639,78 @@ func TestBuildBlockSTUN(t *testing.T) {
 	}
 	if i := stun(parse(t, b)); i != 2 {
 		t.Errorf("the STUN rule is at %d: it must follow the sniff rule directly", i)
+	}
+}
+
+// BlockDNSBypass refuses encrypted DNS from the tun only, after the engine takes plain DNS and before any list, and only when asked for.
+func TestBuildBlockDNSBypass(t *testing.T) {
+	bypass := func(c Config) (rules []int, canary bool) {
+		b, err := Build(c)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cfg := parse(t, b)
+		for i, r := range cfg["route"].(map[string]any)["rules"].([]any) {
+			m := r.(map[string]any)
+			if in, ok := m["inbound"].([]any); ok && len(in) == 1 && in[0] == "tun-in" && m["action"] == "reject" {
+				rules = append(rules, i)
+			}
+			if m["rule_set"] != nil && len(rules) == 0 && c.BlockDNSBypass && c.Inbound.Mode != "proxy" {
+				t.Errorf("rule %d is a list's, before the encrypted DNS is refused", i)
+			}
+		}
+		for _, r := range cfg["dns"].(map[string]any)["rules"].([]any) {
+			if d, ok := r.(map[string]any)["domain"].([]any); ok && d[0] == "use-application-dns.net" {
+				canary = true
+			}
+		}
+		return rules, canary
+	}
+	c := baseConfig(t)
+	c.Inbound = Inbound{}
+	c.Lists = []List{{ID: "near", Name: "Near", Action: rules.Direct}}
+	for _, ordered := range []bool{false, true} {
+		c.Ordered, c.BlockDNSBypass = ordered, false
+		if rs, canary := bypass(c); len(rs) != 0 || canary {
+			t.Errorf("not asked for: rules %v, canary %v", rs, canary)
+		}
+		c.BlockDNSBypass = true
+		if rs, canary := bypass(c); len(rs) != 3 || !canary {
+			t.Errorf("rules %v, canary %v", rs, canary)
+		}
+	}
+	c.Inbound = Inbound{Mode: "proxy", Listen: "127.0.0.1", Port: 1080}
+	if rs, canary := bypass(c); len(rs) != 0 || canary {
+		t.Errorf("proxy mode: rules %v, canary %v", rs, canary)
+	}
+}
+
+func TestBypassesDNS(t *testing.T) {
+	for _, tc := range []struct {
+		host, addr string
+		port       uint16
+		want       bool
+	}{
+		{"dns.google", "", 443, true},
+		{"DNS.Google.", "", 443, true},
+		{"abc123.dns.nextdns.io", "", 443, true},
+		{"cloudflare-dns.com", "", 443, true},
+		{"notcloudflare-dns.com", "", 443, false},
+		{"www.google.com", "142.250.1.1", 443, false},
+		{"resolver.example", "", 853, true},
+		{"", "1.1.1.1", 443, true},
+		{"", "::ffff:8.8.8.8", 443, true},
+		{"", "2606:4700:4700::1111", 443, true},
+		{"", "1.1.1.1", 80, false},
+		{"", "1.1.1.9", 443, false},
+	} {
+		var addrs []netip.Addr
+		if tc.addr != "" {
+			addrs = []netip.Addr{netip.MustParseAddr(tc.addr)}
+		}
+		if got := BypassesDNS(tc.host, addrs, tc.port); got != tc.want {
+			t.Errorf("%s %s :%d = %v", tc.host, tc.addr, tc.port, got)
+		}
 	}
 }
 

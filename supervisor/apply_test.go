@@ -661,6 +661,27 @@ func TestApplySTUNAndFingerprintReachTheEngine(t *testing.T) {
 	}
 }
 
+func TestApplyBlockDNSBypassReachesTheEngineAndTheRouteTest(t *testing.T) {
+	a, f := testApp(t)
+	s := api.Snapshot{VPN: true, Selected: "t1", BlockDNSBypass: true, Tunnels: []api.TunnelSpec{proxy("t1", "Alpha")}}
+	for _, on := range []bool{true, false} {
+		s.BlockDNSBypass = on
+		if err := a.Apply(s); err != nil {
+			t.Fatal(err)
+		}
+		if got := applied(t, a, f).BlockDNSBypass; got != on {
+			t.Errorf("the engine has %v, want %v", got, on)
+		}
+		res, err := a.RouteTest("dns.google")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if blocked := res.Kind == "dns_bypass" && res.Action == rules.Block; blocked != on {
+			t.Errorf("on %v: dns.google = %+v", on, res)
+		}
+	}
+}
+
 func TestApplyBlockQUICReachesTheEngineOnlyWithListsOn(t *testing.T) {
 	a, f := testApp(t)
 	s := api.Snapshot{VPN: true, ListsOn: true, Selected: "t1", BlockQUIC: true, Tunnels: []api.TunnelSpec{proxy("t1", "Alpha")}}

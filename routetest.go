@@ -53,7 +53,7 @@ func RouteTest(c config.Config, query string, lookup LookupFunc) (RouteResult, e
 	if err != nil {
 		return RouteResult{}, err
 	}
-	built, err := config.Build(c)
+	built, origins, err := config.BuildRoutes(c)
 	if err != nil {
 		return RouteResult{}, err
 	}
@@ -117,8 +117,17 @@ func RouteTest(c config.Config, query string, lookup LookupFunc) (RouteResult, e
 		}
 		return outboundAction(c, fmt.Sprint(r["outbound"]))
 	}
-	for _, r := range cfg.Route.Rules {
+	for i, r := range cfg.Route.Rules {
 		switch {
+		case origins[i].Kind == "dns_bypass":
+			addrs := ictx.DestinationAddresses
+			if ip.IsValid() {
+				addrs = []netip.Addr{ip}
+			}
+			if config.BypassesDNS(host, addrs, port) {
+				res.Kind, res.Action = "dns_bypass", rules.Block
+				return res, nil
+			}
 		case dependsOnNetwork(r):
 			if !slices.Contains(res.Notes, networkNote) {
 				res.Notes = append(res.Notes, networkNote)

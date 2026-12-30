@@ -106,6 +106,7 @@ message Snapshot {
   ProxySpec proxy = 19; // set: a local proxy instead of the tun (API rev 29; an older service ignores it and runs the tun)
   WarpSpec warp = 26; // set: Cloudflare WARP after or before the servers (API rev 48; an older service ignores it, so everything goes without WARP)
   repeated string exclude_apps = 25; // API rev 39: Android applications (package names) kept out of the VPN altogether; other systems ignore it
+  bool block_dns_bypass = 29; // API rev 52: refuse the encrypted DNS that applications ask by themselves (tun only; an older service ignores it)
   bool usage = 28; // API rev 49: record which program, site and server the traffic belonged to; off deletes what was recorded
   bool ordered = 24; // API rev 38: lists apply in the order sent (first match wins), and the LAN goes where they send it (an older service applies block, direct, then tunnel lists, and keeps the LAN direct)
 }
