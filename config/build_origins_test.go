@@ -11,7 +11,7 @@ import (
 func TestBuildRoutesNamesEachRulesOrigin(t *testing.T) {
 	c := Config{
 		Tunnels: []Tunnel{{ID: "a", Name: "A", Protocol: "trojan", Options: json.RawMessage(`{"type":"trojan","server":"a.example","server_port":443,"password":"x"}`), Bypass: []string{"192.0.2.0/24"}}},
-		WorkDir: "/data/x", BlockSTUN: true, BlockQUIC: true, BlockIPv6: true, DNS: DNS{FakeIP: true},
+		WorkDir: "/data/x", BlockSTUN: true, BlockDNSBypass: true, BlockQUIC: true, BlockIPv6: true, DNS: DNS{FakeIP: true},
 		Lists: []List{{ID: "ads", Name: "Ads", Action: rules.Block}, {ID: "near", Name: "Near", Action: rules.Direct, IPs: true},
 			{ID: "tls", Name: "TLS", Action: rules.Direct, Match: &RouteMatch{Protocol: []string{"tls"}}}},
 	}
@@ -37,6 +37,8 @@ func TestBuildRoutesNamesEachRulesOrigin(t *testing.T) {
 			want = RuleOrigin{Kind: "list", List: set[0].(string)}
 		} else if p, ok := r["protocol"].([]any); ok && p[0] == "tls" {
 			want = RuleOrigin{Kind: "list", List: "tls"}
+		} else if r["inbound"] != nil {
+			want.Kind = "dns_bypass"
 		} else if r["ip_is_private"] != nil {
 			want.Kind = "local"
 		} else if r["ip_cidr"] != nil {
@@ -53,7 +55,7 @@ func TestBuildRoutesNamesEachRulesOrigin(t *testing.T) {
 		}
 		count[origins[i].Kind+origins[i].List]++
 	}
-	if count["listads"] != 1 || count["listnear"] != 2 || count["listtls"] != 1 || count["local"] != 1 || count["bypass"] != 2 || count["stun"] != 1 || count["ipv6"] != 1 || count["quic"] != 1 {
+	if count["listads"] != 1 || count["listnear"] != 2 || count["listtls"] != 1 || count["local"] != 1 || count["bypass"] != 2 || count["stun"] != 1 || count["dns_bypass"] != 3 || count["ipv6"] != 1 || count["quic"] != 1 {
 		t.Errorf("origins = %v", count)
 	}
 }

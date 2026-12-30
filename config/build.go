@@ -198,8 +198,8 @@ func Build(c Config) ([]byte, error) {
 }
 
 // RuleOrigin says what a route rule of the built config stands for: Kind is "list" (List is its ID), "local" (the LAN kept direct),
-// "bypass" (Tunnel.Bypass), "stun", "ipv6" or "quic" (what BlockSTUN, BlockIPv6 and BlockQUIC refuse), or "default" (the final route, and the
-// engine's own rules).
+// "bypass" (Tunnel.Bypass), "stun", "dns_bypass", "ipv6" or "quic" (what BlockSTUN, BlockDNSBypass, BlockIPv6 and BlockQUIC refuse), or
+// "default" (the final route, and the engine's own rules).
 type RuleOrigin struct{ Kind, List string }
 
 // BuildRoutes is Build, and where each of its route rules comes from, by the rule's index.
@@ -349,6 +349,7 @@ func BuildRoutes(c Config) ([]byte, []RuleOrigin, error) {
 	if c.BlockSTUN { // right after the sniff that names the protocol, before any list can send a STUN probe anywhere
 		routeRules = append(routeRules, map[string]any{"protocol": "stun", "action": "reject"})
 	}
+	dnsBypass := [2]int{} // the first of BlockDNSBypass's rules, and the one after the last
 	if tun {
 		routeRules = append(routeRules,
 			map[string]any{"protocol": "dns", "action": "hijack-dns"})
@@ -363,12 +364,20 @@ func BuildRoutes(c Config) ([]byte, []RuleOrigin, error) {
 		if c.BlockIPv6 { // after the LAN rule: the local network's own IPv6 stays local
 			routeRules = append(routeRules, map[string]any{"ip_version": 6, "action": "reject"})
 		}
+		if c.BlockDNSBypass { // before the lists: one that sends a resolver direct must not open the way around
+			dnsBypass[0] = len(routeRules)
+			routeRules = append(routeRules, dnsBypassRules()...)
+			dnsBypass[1] = len(routeRules)
+		}
 	}
 	ruleSets, dnsRules := []map[string]any{}, []map[string]any{}
 	if tun && c.BlockIPv6 {
 		// What applications ask (through the hijack): no IPv6 address for any name. A lookup the engine makes for a
 		// server's name names its resolver and skips these rules, so servers on IPv6-only networks are still found.
 		dnsRules = append(dnsRules, map[string]any{"query_type": []string{"AAAA"}, "action": "predefined", "rcode": "NOERROR"})
+	}
+	if tun && c.BlockDNSBypass {
+		dnsRules = append(dnsRules, noBrowserDNS())
 	}
 	localServers, localRules := c.DNS.localNames()
 	dnsServers, dnsRules = append(dnsServers, localServers...), append(dnsRules, localRules...)
@@ -604,7 +613,7 @@ func BuildRoutes(c Config) ([]byte, []RuleOrigin, error) {
 		if stack == "" {
 			stack = "system"
 		}
-		inbound := map[string]any{"type": "tun", "tag": "tun-in", "address": addresses, "auto_route": true, "strict_route": true, "stack": stack}
+		inbound := map[string]any{"type": "tun", "tag": tunTag, "address": addresses, "auto_route": true, "strict_route": true, "stack": stack}
 		if c.Inbound.MTU != 0 {
 			inbound["mtu"] = c.Inbound.MTU
 		}
@@ -664,6 +673,8 @@ func BuildRoutes(c Config) ([]byte, []RuleOrigin, error) {
 		switch id, ok := listOf[i]; {
 		case ok:
 			origins[i] = RuleOrigin{Kind: "list", List: id}
+		case i >= dnsBypass[0] && i < dnsBypass[1]:
+			origins[i].Kind = "dns_bypass"
 		case r["ip_is_private"] != nil:
 			origins[i].Kind = "local"
 		case r["ip_cidr"] != nil:
@@ -681,6 +692,8 @@ func BuildRoutes(c Config) ([]byte, []RuleOrigin, error) {
 	built, err := json.Marshal(cfg)
 	return built, origins, err
 }
+
+const tunTag = "tun-in"
 
 // proxyTags are the proxy's inbounds: SOCKS and HTTP, and HTTP alone. The supervisor knows a proxy that can't listen by their common start.
 var proxyTags = []string{"proxy-in", "proxy-in-http"}

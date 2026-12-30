@@ -29,6 +29,7 @@ type routingState struct {
 	final    api.FinalSpec
 	quic     bool
 	stun     bool
+	dnsOwn   bool // refuse encrypted DNS (Snapshot.BlockDNSBypass)
 	ipv6     bool
 	ordered  bool
 	proxy    bool       // a local proxy, not the tun
@@ -51,7 +52,7 @@ func (a *Supervisor) rememberRouting(s api.Snapshot) {
 		dns = config.DNS{FakeIP: d.FakeIP, Hosts: d.Hosts, MDNS: d.MDNS}
 	}
 	a.mu.Lock()
-	a.routing = routingState{known: true, tunnels: ts, bypass: bypass, selected: s.Selected, final: s.Final, quic: s.BlockQUIC && s.ListsOn, stun: s.BlockSTUN, ipv6: s.BlockIPv6,
+	a.routing = routingState{known: true, tunnels: ts, bypass: bypass, selected: s.Selected, final: s.Final, quic: s.BlockQUIC && s.ListsOn, stun: s.BlockSTUN, dnsOwn: s.BlockDNSBypass, ipv6: s.BlockIPv6,
 		ordered: s.Ordered, proxy: s.Proxy != nil && !s.Proxy.Tun, dns: dns}
 	a.mu.Unlock()
 }
@@ -72,7 +73,7 @@ func (a *Supervisor) RouteTest(query string) (api.RouteResult, error) {
 	lists := a.host.listsCopy()
 	byName := map[string]string{}
 	var names = map[string]string{} // ID → name, to say a server by its name
-	cfg := config.Config{WorkDir: a.host.workDir, BlockQUIC: rs.quic, BlockSTUN: rs.stun, BlockIPv6: rs.ipv6, Ordered: rs.ordered, DNS: rs.dns}
+	cfg := config.Config{WorkDir: a.host.workDir, BlockQUIC: rs.quic, BlockSTUN: rs.stun, BlockDNSBypass: rs.dnsOwn, BlockIPv6: rs.ipv6, Ordered: rs.ordered, DNS: rs.dns}
 	if rs.proxy {
 		cfg.Inbound = config.Inbound{Mode: "proxy", Listen: "127.0.0.1", Port: 1080} // only the mode matters: nothing listens
 	}

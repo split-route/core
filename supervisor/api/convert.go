@@ -27,7 +27,7 @@ func snapshotFromPB(p *pb.Snapshot) (Snapshot, error) {
 	s := Snapshot{
 		VPN: p.GetVpn(), ListsOn: p.GetListsOn(), Selected: p.GetSelected(),
 		Final:     FinalSpec{Action: rules.Action(p.GetFinal().GetAction()), Tunnel: p.GetFinal().GetTunnel()},
-		BlockQUIC: p.GetBlockQuic(), BlockSTUN: p.GetBlockStun(), Stats: p.GetStats(), Usage: p.GetUsage(), BlockIPv6: p.GetBlockIpv6(),
+		BlockQUIC: p.GetBlockQuic(), BlockSTUN: p.GetBlockStun(), BlockDNSBypass: p.GetBlockDnsBypass(), Stats: p.GetStats(), Usage: p.GetUsage(), BlockIPv6: p.GetBlockIpv6(),
 		TLSFingerprint: p.GetTlsFingerprint(), TLSFragment: p.GetTlsFragment(), TLSRecordFragment: p.GetTlsRecordFragment(), Retry: p.GetRetry(), LoadAll: p.GetLoadAll(),
 		KillSwitch: p.GetKillSwitch(), KillSwitchLAN: p.GetKillSwitchLan(), KillSwitchAlways: p.GetKillSwitchAlways(), KillSwitchFrom: p.GetKillSwitchFrom(), Ordered: p.GetOrdered(), ExcludeApps: p.GetExcludeApps(),
 		Tunnels: make([]TunnelSpec, 0, len(p.GetTunnels())), Lists: make([]ListSpec, 0, len(p.GetLists())),

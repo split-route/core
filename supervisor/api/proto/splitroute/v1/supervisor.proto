@@ -97,7 +97,7 @@ message Snapshot {
   bool kill_switch = 15;
   bool kill_switch_lan = 16;
   bool kill_switch_always = 27; // with kill_switch: block while the VPN is switched off too (API rev 48; an older service lifts the block then)
-  bool block_dns_bypass = 29; // refuse the encrypted DNS applications ask by themselves; not done yet, so the service ignores it
+  bool block_dns_bypass = 29; // API rev 55: refuse the encrypted DNS that applications ask by themselves (tun only; an older service ignores it)
   // API rev 53: this machine's own IPv4 addresses in other VPNs, such as NetBird: the kill switch lets what leaves from them pass. macOS only;
   // other systems ignore it, and an older service blocks that traffic.
   repeated string kill_switch_from = 30;

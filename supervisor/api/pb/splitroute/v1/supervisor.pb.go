@@ -129,7 +129,7 @@ type Snapshot struct {
 	KillSwitch       bool                   `protobuf:"varint,15,opt,name=kill_switch,json=killSwitch,proto3" json:"kill_switch,omitempty"`
 	KillSwitchLan    bool                   `protobuf:"varint,16,opt,name=kill_switch_lan,json=killSwitchLan,proto3" json:"kill_switch_lan,omitempty"`
 	KillSwitchAlways bool                   `protobuf:"varint,27,opt,name=kill_switch_always,json=killSwitchAlways,proto3" json:"kill_switch_always,omitempty"` // with kill_switch: block while the VPN is switched off too (API rev 48; an older service lifts the block then)
-	BlockDnsBypass   bool                   `protobuf:"varint,29,opt,name=block_dns_bypass,json=blockDnsBypass,proto3" json:"block_dns_bypass,omitempty"`       // refuse the encrypted DNS applications ask by themselves; not done yet, so the service ignores it
+	BlockDnsBypass   bool                   `protobuf:"varint,29,opt,name=block_dns_bypass,json=blockDnsBypass,proto3" json:"block_dns_bypass,omitempty"`       // API rev 55: refuse the encrypted DNS that applications ask by themselves (tun only; an older service ignores it)
 	// API rev 53: this machine's own IPv4 addresses in other VPNs, such as NetBird: the kill switch lets what leaves from them pass. macOS only;
 	// other systems ignore it, and an older service blocks that traffic.
 	KillSwitchFrom    []string      `protobuf:"bytes,30,rep,name=kill_switch_from,json=killSwitchFrom,proto3" json:"kill_switch_from,omitempty"`

@@ -153,6 +153,7 @@ func (a *Supervisor) Apply(s api.Snapshot) error {
 	a.host.setFinal(s.Final)
 	a.host.setBlockQUIC(s.BlockQUIC && s.ListsOn)
 	a.host.setBlockSTUN(s.BlockSTUN) // privacy, not routing: it applies with the lists off too
+	a.host.setBlockDNSBypass(s.BlockDNSBypass)
 	a.host.setBlockIPv6(s.BlockIPv6)
 	a.host.setExcludeApps(s.ExcludeApps)
 	a.host.setStats(s.Stats)

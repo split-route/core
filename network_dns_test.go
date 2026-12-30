@@ -17,6 +17,8 @@ import (
 	"github.com/sagernet/sing-box/adapter"
 	"github.com/sagernet/sing-box/option"
 	singjson "github.com/sagernet/sing/common/json"
+	M "github.com/sagernet/sing/common/metadata"
+
 	"github.com/split-route/core/config"
 	"github.com/split-route/core/rules"
 	"github.com/split-route/core/ruleset"
@@ -145,7 +147,9 @@ func TestRouteTestSaysItCantJudgeTheNetwork(t *testing.T) {
 }
 
 // checkBuilt has sing-box read c's config and make its rules, without starting anything.
-func checkBuilt(t *testing.T, c config.Config) {
+func checkBuilt(t *testing.T, c config.Config) { builtBox(t, c).Close() }
+
+func builtBox(t *testing.T, c config.Config) *box.Box {
 	t.Helper()
 	built, err := config.Build(c)
 	if err != nil {
@@ -166,5 +170,44 @@ func checkBuilt(t *testing.T, c config.Config) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	b.Close()
+	return b
+}
+
+// The engine's own rules refuse encrypted DNS that comes from the tun, and nothing else: not a site, not what came through the proxy.
+func TestBlockDNSBypassMatches(t *testing.T) {
+	c := config.Config{Tunnels: []config.Tunnel{{ID: "a", Name: "a", Protocol: "socks", Options: []byte(`{"type":"socks","server":"127.0.0.1","server_port":1}`)}}, WorkDir: shortDir(t),
+		BlockDNSBypass: true, Inbound: config.Inbound{Mode: "tun", Listen: "127.0.0.1", Port: freePort(t)}}
+	_, origins, err := config.BuildRoutes(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := builtBox(t, c)
+	defer b.Close()
+	refused := func(in, network, dest, host string) bool {
+		for i, r := range b.Router().Rules() {
+			if origins[i].Kind == "dns_bypass" && r.Match(&adapter.InboundContext{Inbound: in, Network: network, Destination: M.ParseSocksaddr(dest), Domain: host}) {
+				return true
+			}
+		}
+		return false
+	}
+	for _, tc := range []struct {
+		in, network, dest, host string
+		want                    bool
+	}{
+		{"tun-in", "tcp", "203.0.113.5:853", "", true},
+		{"tun-in", "udp", "203.0.113.5:853", "", true},
+		{"tun-in", "tcp", "8.8.8.8:443", "", true},
+		{"tun-in", "udp", "1.1.1.1:443", "", true},
+		{"tun-in", "tcp", "203.0.113.5:443", "dns.google", true},
+		{"tun-in", "tcp", "203.0.113.5:443", "abc123.dns.nextdns.io", true},
+		{"tun-in", "tcp", "203.0.113.5:443", "example.com", false},
+		{"tun-in", "tcp", "8.8.8.8:80", "", false},
+		{"proxy-in", "tcp", "203.0.113.5:853", "", false},
+		{"proxy-in", "tcp", "8.8.8.8:443", "dns.google", false},
+	} {
+		if got := refused(tc.in, tc.network, tc.dest, tc.host); got != tc.want {
+			t.Errorf("%+v: refused %v", tc, got)
+		}
+	}
 }
