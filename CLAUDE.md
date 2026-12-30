@@ -12,6 +12,7 @@ never rewritten from scratch (the tests carry the security rules).
 |------|------|----------|
 | `warp` | Cloudflare WARP: the account API, and its keys to `config.Warp` | no |
 | `rules`, `lists`, `ruleset`, `importers/...` | Entries, list files, rule-set files, importers (fail-closed) | no |
+| `ikev1` | An IKEv1 client (Main and Aggressive Mode, XAUTH, Mode Config, ESP over UDP): sing-box has none. `ikev1_endpoint.go` runs it as an endpoint | no |
 | `config` | `Config` and its validation, `Build` (pure, deterministic), chain/endpoint/OpenConnect checks, `RuleSpec` | no |
 | `status` | What a running instance reports: tunnel states, challenges, events, traffic counters | no |
 | `srs` | Rules and rule-sets to sing-box's binary format and back (`CompileRules`, `NormalizeRuleSet`, `RuleSetFiles`) | yes |

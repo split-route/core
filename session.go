@@ -16,7 +16,7 @@ const challengeBrowser = "browser"
 
 const browserUnsupported = "this server asks for a browser sign-in (single sign-on), which isn't supported yet"
 
-// session is a login-session endpoint (OpenVPN, OpenConnect, SSTP, IKEv2) as the engine drives it: its status, a channel that closes when
+// session is a login-session endpoint (OpenVPN, OpenConnect, SSTP, IKEv1, IKEv2) as the engine drives it: its status, a channel that closes when
 // the status changes, and the answer to (or the giving up on) a challenge it asks.
 type session interface {
 	status(id string) status.TunnelStatus
@@ -33,8 +33,8 @@ func asSession(ep adapter.Endpoint) session {
 	return nil
 }
 
-// vpnSession is any of sing-box's VPN clients. Only OpenVPN and OpenConnect ask questions (adapter.VPNAuthEndpoint); SSTP and IKEv2
-// have the whole sign-in from the start, and a refused one is a terminal error.
+// vpnSession is any of sing-box's VPN clients. Only OpenVPN and OpenConnect ask questions (adapter.VPNAuthEndpoint); SSTP, IKEv1
+// and IKEv2 have the whole sign-in from the start, and a refused one is a terminal error.
 type vpnSession struct{ ep adapter.VPNEndpoint }
 
 func (s vpnSession) status(id string) status.TunnelStatus {

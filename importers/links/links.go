@@ -33,6 +33,10 @@ type Node struct {
 	Protocol string
 	// Options are the sing-box outbound options, without a tag.
 	Options map[string]any
+	// Profile is an OpenVPN tunnel's profile, which it has in place of options.
+	Profile string
+	// Username and Password are the sign-in a file came with, or "". They are never part of Options.
+	Username, Password string
 	// Server is "host:port", for display.
 	Server string
 	// Warning is something the user should know about this node, or "".

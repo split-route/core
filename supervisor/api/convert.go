@@ -29,7 +29,7 @@ func snapshotFromPB(p *pb.Snapshot) (Snapshot, error) {
 		Final:     FinalSpec{Action: rules.Action(p.GetFinal().GetAction()), Tunnel: p.GetFinal().GetTunnel()},
 		BlockQUIC: p.GetBlockQuic(), BlockSTUN: p.GetBlockStun(), Stats: p.GetStats(), Usage: p.GetUsage(), BlockIPv6: p.GetBlockIpv6(),
 		TLSFingerprint: p.GetTlsFingerprint(), TLSFragment: p.GetTlsFragment(), TLSRecordFragment: p.GetTlsRecordFragment(), Retry: p.GetRetry(), LoadAll: p.GetLoadAll(),
-		KillSwitch: p.GetKillSwitch(), KillSwitchLAN: p.GetKillSwitchLan(), KillSwitchAlways: p.GetKillSwitchAlways(), Ordered: p.GetOrdered(), ExcludeApps: p.GetExcludeApps(),
+		KillSwitch: p.GetKillSwitch(), KillSwitchLAN: p.GetKillSwitchLan(), KillSwitchAlways: p.GetKillSwitchAlways(), KillSwitchFrom: p.GetKillSwitchFrom(), Ordered: p.GetOrdered(), ExcludeApps: p.GetExcludeApps(),
 		Tunnels: make([]TunnelSpec, 0, len(p.GetTunnels())), Lists: make([]ListSpec, 0, len(p.GetLists())),
 	}
 	if d := p.GetDns(); d != nil {

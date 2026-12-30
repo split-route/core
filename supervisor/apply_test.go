@@ -34,17 +34,18 @@ type fakeKS struct {
 	mu         sync.Mutex
 	armed, lan bool
 	exclude    []netip.Prefix
+	from       []netip.Addr
 	err        error // what Set fails with
 	updating   bool  // Restore finds the barrier of an update
 }
 
-func (k *fakeKS) Set(on, lan bool, exclude []netip.Prefix) error {
+func (k *fakeKS) Set(on, lan bool, exclude []netip.Prefix, from []netip.Addr) error {
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	if k.err != nil {
 		return k.err
 	}
-	k.armed, k.lan, k.exclude = on, lan, exclude
+	k.armed, k.lan, k.exclude, k.from = on, lan, exclude, from
 	return nil
 }
 
@@ -898,6 +899,30 @@ func TestApplyTunExcludeReachesTheTunAndTheKillSwitch(t *testing.T) {
 	s.Tun.Exclude = []string{"0.0.0.0/0"}
 	if a.Apply(s) == nil {
 		t.Error("everything left out must be refused")
+	}
+}
+
+// The address in another VPN reaches the kill switch, and the barrier of a restart too: a network there would open it.
+func TestApplyOtherVPNReachesTheKillSwitch(t *testing.T) {
+	a, _ := testApp(t)
+	ks := &fakeKS{}
+	a.ks = newKillGuard(ks)
+	s := api.Snapshot{VPN: true, KillSwitch: true, KillSwitchFrom: []string{"100.92.0.7"}, Selected: "t1", Tunnels: []api.TunnelSpec{proxy("t1", "Alpha")}}
+	if err := a.Apply(s); err != nil {
+		t.Fatal(err)
+	}
+	if !ks.armed || len(ks.from) != 1 || ks.from[0].String() != "100.92.0.7" {
+		t.Errorf("kill switch: %+v", ks.from)
+	}
+	ks.from = nil
+	a.ks.hold()
+	a.ks.release()
+	if len(ks.from) != 1 {
+		t.Error("a restart must keep it")
+	}
+	s.KillSwitchFrom = []string{"100.64.0.0/10"}
+	if a.Apply(s) == nil {
+		t.Error("a network must be refused")
 	}
 }
 

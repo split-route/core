@@ -33,9 +33,10 @@ import (
 // are platform firewalls (pf, WFP, nftables) or, where the OS owns it, a no-op
 // that reports not armed.
 type KillSwitch interface {
-	// Set arms or disarms it. exclude are the networks the tun leaves out: armed, it lets them pass. An error stops the apply: the VPN
+	// Set arms or disarms it. exclude are the networks the tun leaves out and from this machine's addresses in other VPNs: armed, it
+	// lets what goes to the first or leaves from the second pass. An error stops the apply: the VPN
 	// never comes up unprotected.
-	Set(on, lan bool, exclude []netip.Prefix) error
+	Set(on, lan bool, exclude []netip.Prefix, from []netip.Addr) error
 	// Restore re-arms it from what was recorded before a restart. It runs first at start. True: it is armed only for the service's own
 	// replacement, whatever the setting, until the VPN is back.
 	Restore() (updating bool)

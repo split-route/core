@@ -110,7 +110,7 @@ func parseSingBox(s string) (Result, error) {
 			}
 			continue
 		}
-		if proto := map[string]string{"sstp-client": "sstp", "ikev2-client": "ikev2"}[typ]; proto != "" {
+		if proto := map[string]string{"sstp-client": "sstp", "ikev2-client": "ikev2", config.IKEv1Type: "ikev1"}[typ]; proto != "" {
 			if n, skip := signInNode(e, tag, proto); skip != nil {
 				res.Skipped = append(res.Skipped, *skip)
 			} else {
@@ -229,7 +229,7 @@ func storedSignIn(e map[string]any, label string, keys ...string) *Skip {
 	return nil
 }
 
-// signInNode reads an SSTP or IKEv2 client endpoint. Like OpenConnect's, its user name and password are never saved with it.
+// signInNode reads an SSTP, IKEv1 or IKEv2 client endpoint. Like OpenConnect's, its user name and password are never saved with it.
 func signInNode(e map[string]any, tag, protocol string) (Node, *Skip) {
 	label := nonEmpty(tag, protocol)
 	if skip := storedSignIn(e, label, "username", "password"); skip != nil {

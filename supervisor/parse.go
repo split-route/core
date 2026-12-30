@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/split-route/core/config"
+	"github.com/split-route/core/importers/files"
 	"github.com/split-route/core/importers/links"
 	"github.com/split-route/core/importers/openvpn"
 	"github.com/split-route/core/lists"
@@ -42,22 +43,42 @@ func (a *Supervisor) ParseLinks(text string) (api.Nodes, error) {
 	if err != nil {
 		return api.Nodes{}, err
 	}
+	return checkNodes(parsed), nil
+}
+
+// ParseFile reads a file with servers in it, of any format the importers know. password opens the certificates in it.
+func (a *Supervisor) ParseFile(data []byte, password string) (api.Nodes, error) {
+	parsed, err := files.Parse(data, password)
+	if err != nil {
+		return api.Nodes{}, err
+	}
+	out := checkNodes(parsed.Result)
+	out.NeedsPassword, out.Signed = parsed.NeedsPassword, parsed.Signed
+	return out, nil
+}
+
+// checkNodes keeps the servers the engine can run.
+func checkNodes(parsed links.Result) api.Nodes {
 	out := api.Nodes{Nodes: []api.Node{}}
 	for _, sk := range parsed.Skipped {
 		out.Skipped = append(out.Skipped, api.Skipped{Label: sk.Label, Reason: sk.Reason})
 	}
 	for _, n := range parsed.Nodes {
-		data, err := json.Marshal(n.Options)
-		if err == nil {
+		var data []byte
+		var err error
+		if n.Protocol == api.ProtocolOpenVPN {
+			data = []byte(n.Profile)
+			_, err = checkProfile(data)
+		} else if data, err = json.Marshal(n.Options); err == nil {
 			err = config.CheckTunnel(n.Protocol, data)
 		}
 		if err != nil {
 			out.Skipped = append(out.Skipped, api.Skipped{Label: n.Name, Reason: err.Error()})
 			continue
 		}
-		out.Nodes = append(out.Nodes, api.Node{Name: n.Name, Protocol: n.Protocol, Options: data, Server: n.Server, Warning: n.Warning})
+		out.Nodes = append(out.Nodes, api.Node{Name: n.Name, Protocol: n.Protocol, Options: data, Server: n.Server, Warning: n.Warning, Username: n.Username, Password: n.Password})
 	}
-	return out, nil
+	return out
 }
 
 // CheckRuleSet reads a rule-set a person shared (a binary .srs or sing-box's JSON source), checks that the engine can run

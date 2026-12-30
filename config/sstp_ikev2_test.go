@@ -24,6 +24,9 @@ func TestCheckSSTPAndIKEv2(t *testing.T) {
 		"ikev2 transport":    {"ikev2", ike + `,"transport":"raw"}`, false},
 		"ikev2 stored pass":  {"ikev2", ike + `,"PassWord":"p"}`, false},
 		"ikev2 reads a file": {"ikev2", ike + `,"certificate_path":"/etc/passwd"}`, false},
+		"ikev2 proposal":     {"ikev2", ike + `,"ike_proposals":["aes256-sha256-modp2048"],"esp_proposals":["aes256gcm16"]}`, true},
+		"ikev2 bad ike":      {"ikev2", ike + `,"ike_proposals":["aes256-sha256"]}`, false},
+		"ikev2 bad esp":      {"ikev2", ike + `,"esp_proposals":["nonsense"]}`, false},
 		"ikev2 detour":       {"ikev2", ike + `,"detour":"direct"}`, false},
 	} {
 		if err := CheckTunnel(c.protocol, []byte(c.options)); (err == nil) != c.ok {
@@ -41,6 +44,27 @@ func TestCheckSSTPAndIKEv2(t *testing.T) {
 	}
 	if got, err := TunnelEndpoint("sstp", json.RawMessage(`{"server":"h"}`)); err != nil || got != (Endpoint{Host: "h", Port: 443}) {
 		t.Errorf("sstp = %+v, %v", got, err)
+	}
+}
+
+func TestValidOtherVPN(t *testing.T) {
+	for name, c := range map[string]struct {
+		addr, fake string
+		ok         bool
+	}{
+		"netbird": {"100.92.0.7", "", true}, "private": {"10.8.0.2", "", true},
+		"network": {"100.64.0.0/10", "", false}, "ipv6": {"fd00::5", "", false}, "mapped": {"::ffff:100.92.0.7", "", false},
+		"text": {"any", "", false}, "a second rule": {"1.2.3.4 to any\npass out all", "", false}, "empty": {"", "", false},
+		"any address": {"0.0.0.0", "", false}, "loopback": {"127.0.0.1", "", false}, "link-local": {"169.254.1.1", "", false},
+		"multicast": {"224.0.0.1", "", false}, "broadcast": {"255.255.255.255", "", false},
+		"the tun": {"172.19.0.1", "", false}, "fake address": {"198.18.0.5", "", false}, "other fake range": {"100.92.0.7", "100.64.0.0/10", false},
+	} {
+		if err := ValidOtherVPN([]string{c.addr}, c.fake); (err == nil) != c.ok {
+			t.Errorf("%s: err = %v, want ok = %v", name, err, c.ok)
+		}
+	}
+	if ValidOtherVPN([]string{"10.8.0.1", "10.8.0.2", "10.8.0.3", "10.8.0.4", "10.8.0.5"}, "") == nil {
+		t.Error("more than MaxOtherVPN must be refused")
 	}
 }
 

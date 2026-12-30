@@ -131,13 +131,13 @@ func TestApply(t *testing.T) {
 	if _, err := c.Apply(ctx, &pb.ApplyRequest{Snapshot: wrap}); code(err) != codes.InvalidArgument || f.applied != nil {
 		t.Errorf("wrapping port: %v", err)
 	}
-	ok := &pb.Snapshot{Vpn: true, KillSwitch: true, BlockIpv6: true, Dns: &pb.DnsSpec{Server: "9.9.9.9"}, Tun: &pb.TunSpec{Mtu: 1400},
+	ok := &pb.Snapshot{Vpn: true, KillSwitch: true, KillSwitchFrom: []string{"100.92.0.7"}, BlockIpv6: true, Dns: &pb.DnsSpec{Server: "9.9.9.9"}, Tun: &pb.TunSpec{Mtu: 1400},
 		Tunnels: []*pb.TunnelSpec{{Id: "t1", Name: "a", Protocol: "vless", Options: []byte(`{"server":"x"}`), Password: "pw"}}}
 	if _, err := c.Apply(ctx, &pb.ApplyRequest{Snapshot: ok}); err != nil {
 		t.Fatal(err)
 	}
 	if f.applied == nil || !f.applied.VPN || !f.applied.KillSwitch || !f.applied.BlockIPv6 || f.applied.DNS.Server != "9.9.9.9" ||
-		f.applied.Tun.MTU != 1400 || f.applied.Tunnels[0].Password != "pw" || string(f.applied.Tunnels[0].Options) != `{"server":"x"}` {
+		len(f.applied.KillSwitchFrom) != 1 || f.applied.Tun.MTU != 1400 || f.applied.Tunnels[0].Password != "pw" || string(f.applied.Tunnels[0].Options) != `{"server":"x"}` {
 		t.Errorf("the snapshot changed on the way: %+v", f.applied)
 	}
 }

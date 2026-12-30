@@ -125,14 +125,14 @@ func TestRestartBarrier(t *testing.T) {
 	ks := &fakeKS{}
 	g := newKillGuard(ks)
 	armed := func() bool { a, _ := ks.Status(); return a }
-	if err := g.Set(false, false, nil); err != nil {
+	if err := g.Set(false, false, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	g.hold()
 	if !armed() || !ks.lan {
 		t.Fatalf("the barrier is not up: armed=%v lan=%v", armed(), ks.lan)
 	}
-	if err := g.Set(false, false, nil); err != nil || !armed() {
+	if err := g.Set(false, false, nil, nil); err != nil || !armed() {
 		t.Fatalf("a disarm during the restart opened the firewall (err %v)", err)
 	}
 	g.release()
@@ -141,20 +141,20 @@ func TestRestartBarrier(t *testing.T) {
 	}
 	g.release() // not held: nothing happens
 	// With the kill switch on, a restart changes nothing about it, before or after.
-	_ = g.Set(true, false, nil)
+	_ = g.Set(true, false, nil, nil)
 	g.hold()
 	g.release()
 	if !armed() || ks.lan {
 		t.Errorf("the setting (on, no LAN) was not kept: armed=%v lan=%v", armed(), ks.lan)
 	}
 	// A restart that fails never releases; switching the VPN off clears it.
-	_ = g.Set(false, false, nil)
+	_ = g.Set(false, false, nil, nil)
 	g.hold()
-	if err := g.Set(false, false, nil); err != nil || !armed() {
+	if err := g.Set(false, false, nil, nil); err != nil || !armed() {
 		t.Fatal("a failed restart must stay blocked")
 	}
 	g.clear()
-	if err := g.Set(false, false, nil); err != nil || armed() {
+	if err := g.Set(false, false, nil, nil); err != nil || armed() {
 		t.Errorf("the VPN is off and the firewall is still armed (err %v)", err)
 	}
 	// Where the platform can't arm, the restart goes ahead and nothing stays held.

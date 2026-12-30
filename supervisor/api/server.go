@@ -353,13 +353,19 @@ func (t *toolsServer) CheckProfile(_ context.Context, r *pb.CheckProfileRequest)
 }
 
 func (t *toolsServer) ParseLinks(_ context.Context, r *pb.ParseLinksRequest) (*pb.Nodes, error) {
-	n, err := t.b.ParseLinks(r.GetText())
+	var n Nodes
+	var err error
+	if len(r.GetData()) > 0 {
+		n, err = t.b.ParseFile(r.GetData(), r.GetPassword())
+	} else {
+		n, err = t.b.ParseLinks(r.GetText())
+	}
 	if err != nil {
 		return nil, fail(codes.InvalidArgument, err)
 	}
-	out := &pb.Nodes{}
+	out := &pb.Nodes{NeedsPassword: n.NeedsPassword, Signed: n.Signed}
 	for _, x := range n.Nodes {
-		out.Nodes = append(out.Nodes, &pb.Node{Name: x.Name, Protocol: x.Protocol, Options: x.Options, Server: x.Server, Warning: x.Warning})
+		out.Nodes = append(out.Nodes, &pb.Node{Name: x.Name, Protocol: x.Protocol, Options: x.Options, Server: x.Server, Warning: x.Warning, Username: x.Username, Password: x.Password})
 	}
 	for _, x := range n.Skipped {
 		out.Skipped = append(out.Skipped, &pb.Skipped{Label: x.Label, Reason: x.Reason})

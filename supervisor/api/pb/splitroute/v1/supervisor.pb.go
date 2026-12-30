@@ -112,34 +112,38 @@ func (*ApplyResponse) Descriptor() ([]byte, []int) {
 }
 
 type Snapshot struct {
-	state             protoimpl.MessageState `protogen:"open.v1"`
-	Vpn               bool                   `protobuf:"varint,1,opt,name=vpn,proto3" json:"vpn,omitempty"`
-	ListsOn           bool                   `protobuf:"varint,2,opt,name=lists_on,json=listsOn,proto3" json:"lists_on,omitempty"`
-	Selected          string                 `protobuf:"bytes,3,opt,name=selected,proto3" json:"selected,omitempty"`
-	Final             *FinalSpec             `protobuf:"bytes,4,opt,name=final,proto3" json:"final,omitempty"`
-	BlockQuic         bool                   `protobuf:"varint,5,opt,name=block_quic,json=blockQuic,proto3" json:"block_quic,omitempty"`
-	BlockStun         bool                   `protobuf:"varint,6,opt,name=block_stun,json=blockStun,proto3" json:"block_stun,omitempty"`
-	Stats             bool                   `protobuf:"varint,7,opt,name=stats,proto3" json:"stats,omitempty"`
-	BlockIpv6         bool                   `protobuf:"varint,8,opt,name=block_ipv6,json=blockIpv6,proto3" json:"block_ipv6,omitempty"`
-	TlsFingerprint    string                 `protobuf:"bytes,9,opt,name=tls_fingerprint,json=tlsFingerprint,proto3" json:"tls_fingerprint,omitempty"`
-	Retry             []string               `protobuf:"bytes,10,rep,name=retry,proto3" json:"retry,omitempty"`
-	LoadAll           bool                   `protobuf:"varint,11,opt,name=load_all,json=loadAll,proto3" json:"load_all,omitempty"`
-	Dns               *DnsSpec               `protobuf:"bytes,13,opt,name=dns,proto3" json:"dns,omitempty"`
-	Tun               *TunSpec               `protobuf:"bytes,14,opt,name=tun,proto3" json:"tun,omitempty"`
-	KillSwitch        bool                   `protobuf:"varint,15,opt,name=kill_switch,json=killSwitch,proto3" json:"kill_switch,omitempty"`
-	KillSwitchLan     bool                   `protobuf:"varint,16,opt,name=kill_switch_lan,json=killSwitchLan,proto3" json:"kill_switch_lan,omitempty"`
-	KillSwitchAlways  bool                   `protobuf:"varint,27,opt,name=kill_switch_always,json=killSwitchAlways,proto3" json:"kill_switch_always,omitempty"` // with kill_switch: block while the VPN is switched off too (API rev 48; an older service lifts the block then)
-	Tunnels           []*TunnelSpec          `protobuf:"bytes,17,rep,name=tunnels,proto3" json:"tunnels,omitempty"`
-	Lists             []*ListSpec            `protobuf:"bytes,18,rep,name=lists,proto3" json:"lists,omitempty"`
-	TlsFragment       bool                   `protobuf:"varint,20,opt,name=tls_fragment,json=tlsFragment,proto3" json:"tls_fragment,omitempty"`                     // API rev 30: split the TLS handshake of vless, vmess and trojan tunnels into several TCP packets
-	TlsRecordFragment bool                   `protobuf:"varint,21,opt,name=tls_record_fragment,json=tlsRecordFragment,proto3" json:"tls_record_fragment,omitempty"` // API rev 30: ... into several TLS records
-	Latency           *LatencySpec           `protobuf:"bytes,23,opt,name=latency,proto3" json:"latency,omitempty"`                                                 // how the default tunnel's latency is measured (API rev 32); unset: the service's own
-	Auto              *AutoSpec              `protobuf:"bytes,22,opt,name=auto,proto3" json:"auto,omitempty"`                                                       // set: the service chooses the default tunnel among auto.members (API rev 31); selected is only where it starts
-	Proxy             *ProxySpec             `protobuf:"bytes,19,opt,name=proxy,proto3" json:"proxy,omitempty"`                                                     // set: a local proxy instead of the tun (API rev 29; an older service ignores it and runs the tun)
-	Warp              *WarpSpec              `protobuf:"bytes,26,opt,name=warp,proto3" json:"warp,omitempty"`                                                       // set: Cloudflare WARP after or before the servers (API rev 48; an older service ignores it, so everything goes without WARP)
-	ExcludeApps       []string               `protobuf:"bytes,25,rep,name=exclude_apps,json=excludeApps,proto3" json:"exclude_apps,omitempty"`                      // API rev 39: Android applications (package names) kept out of the VPN altogether; other systems ignore it
-	Usage             bool                   `protobuf:"varint,28,opt,name=usage,proto3" json:"usage,omitempty"`                                                    // API rev 49: record which program, site and server the traffic belonged to; off deletes what was recorded
-	Ordered           bool                   `protobuf:"varint,24,opt,name=ordered,proto3" json:"ordered,omitempty"`                                                // API rev 38: lists apply in the order sent (first match wins), and the LAN goes where they send it (an older service applies block, direct, then tunnel lists, and keeps the LAN direct)
+	state            protoimpl.MessageState `protogen:"open.v1"`
+	Vpn              bool                   `protobuf:"varint,1,opt,name=vpn,proto3" json:"vpn,omitempty"`
+	ListsOn          bool                   `protobuf:"varint,2,opt,name=lists_on,json=listsOn,proto3" json:"lists_on,omitempty"`
+	Selected         string                 `protobuf:"bytes,3,opt,name=selected,proto3" json:"selected,omitempty"`
+	Final            *FinalSpec             `protobuf:"bytes,4,opt,name=final,proto3" json:"final,omitempty"`
+	BlockQuic        bool                   `protobuf:"varint,5,opt,name=block_quic,json=blockQuic,proto3" json:"block_quic,omitempty"`
+	BlockStun        bool                   `protobuf:"varint,6,opt,name=block_stun,json=blockStun,proto3" json:"block_stun,omitempty"`
+	Stats            bool                   `protobuf:"varint,7,opt,name=stats,proto3" json:"stats,omitempty"`
+	BlockIpv6        bool                   `protobuf:"varint,8,opt,name=block_ipv6,json=blockIpv6,proto3" json:"block_ipv6,omitempty"`
+	TlsFingerprint   string                 `protobuf:"bytes,9,opt,name=tls_fingerprint,json=tlsFingerprint,proto3" json:"tls_fingerprint,omitempty"`
+	Retry            []string               `protobuf:"bytes,10,rep,name=retry,proto3" json:"retry,omitempty"`
+	LoadAll          bool                   `protobuf:"varint,11,opt,name=load_all,json=loadAll,proto3" json:"load_all,omitempty"`
+	Dns              *DnsSpec               `protobuf:"bytes,13,opt,name=dns,proto3" json:"dns,omitempty"`
+	Tun              *TunSpec               `protobuf:"bytes,14,opt,name=tun,proto3" json:"tun,omitempty"`
+	KillSwitch       bool                   `protobuf:"varint,15,opt,name=kill_switch,json=killSwitch,proto3" json:"kill_switch,omitempty"`
+	KillSwitchLan    bool                   `protobuf:"varint,16,opt,name=kill_switch_lan,json=killSwitchLan,proto3" json:"kill_switch_lan,omitempty"`
+	KillSwitchAlways bool                   `protobuf:"varint,27,opt,name=kill_switch_always,json=killSwitchAlways,proto3" json:"kill_switch_always,omitempty"` // with kill_switch: block while the VPN is switched off too (API rev 48; an older service lifts the block then)
+	BlockDnsBypass   bool                   `protobuf:"varint,29,opt,name=block_dns_bypass,json=blockDnsBypass,proto3" json:"block_dns_bypass,omitempty"`       // refuse the encrypted DNS applications ask by themselves; not done yet, so the service ignores it
+	// API rev 53: this machine's own IPv4 addresses in other VPNs, such as NetBird: the kill switch lets what leaves from them pass. macOS only;
+	// other systems ignore it, and an older service blocks that traffic.
+	KillSwitchFrom    []string      `protobuf:"bytes,30,rep,name=kill_switch_from,json=killSwitchFrom,proto3" json:"kill_switch_from,omitempty"`
+	Tunnels           []*TunnelSpec `protobuf:"bytes,17,rep,name=tunnels,proto3" json:"tunnels,omitempty"`
+	Lists             []*ListSpec   `protobuf:"bytes,18,rep,name=lists,proto3" json:"lists,omitempty"`
+	TlsFragment       bool          `protobuf:"varint,20,opt,name=tls_fragment,json=tlsFragment,proto3" json:"tls_fragment,omitempty"`                     // API rev 30: split the TLS handshake of vless, vmess and trojan tunnels into several TCP packets
+	TlsRecordFragment bool          `protobuf:"varint,21,opt,name=tls_record_fragment,json=tlsRecordFragment,proto3" json:"tls_record_fragment,omitempty"` // API rev 30: ... into several TLS records
+	Latency           *LatencySpec  `protobuf:"bytes,23,opt,name=latency,proto3" json:"latency,omitempty"`                                                 // how the default tunnel's latency is measured (API rev 32); unset: the service's own
+	Auto              *AutoSpec     `protobuf:"bytes,22,opt,name=auto,proto3" json:"auto,omitempty"`                                                       // set: the service chooses the default tunnel among auto.members (API rev 31); selected is only where it starts
+	Proxy             *ProxySpec    `protobuf:"bytes,19,opt,name=proxy,proto3" json:"proxy,omitempty"`                                                     // set: a local proxy instead of the tun (API rev 29; an older service ignores it and runs the tun)
+	Warp              *WarpSpec     `protobuf:"bytes,26,opt,name=warp,proto3" json:"warp,omitempty"`                                                       // set: Cloudflare WARP after or before the servers (API rev 48; an older service ignores it, so everything goes without WARP)
+	ExcludeApps       []string      `protobuf:"bytes,25,rep,name=exclude_apps,json=excludeApps,proto3" json:"exclude_apps,omitempty"`                      // API rev 39: Android applications (package names) kept out of the VPN altogether; other systems ignore it
+	Usage             bool          `protobuf:"varint,28,opt,name=usage,proto3" json:"usage,omitempty"`                                                    // API rev 49: record which program, site and server the traffic belonged to; off deletes what was recorded
+	Ordered           bool          `protobuf:"varint,24,opt,name=ordered,proto3" json:"ordered,omitempty"`                                                // API rev 38: lists apply in the order sent (first match wins), and the LAN goes where they send it (an older service applies block, direct, then tunnel lists, and keeps the LAN direct)
 	unknownFields     protoimpl.UnknownFields
 	sizeCache         protoimpl.SizeCache
 }
@@ -284,6 +288,20 @@ func (x *Snapshot) GetKillSwitchAlways() bool {
 		return x.KillSwitchAlways
 	}
 	return false
+}
+
+func (x *Snapshot) GetBlockDnsBypass() bool {
+	if x != nil {
+		return x.BlockDnsBypass
+	}
+	return false
+}
+
+func (x *Snapshot) GetKillSwitchFrom() []string {
+	if x != nil {
+		return x.KillSwitchFrom
+	}
+	return nil
 }
 
 func (x *Snapshot) GetTunnels() []*TunnelSpec {
@@ -5516,6 +5534,8 @@ func (x *TunnelCheck) GetRefused() string {
 type ParseLinksRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Text          string                 `protobuf:"bytes,1,opt,name=text,proto3" json:"text,omitempty"`
+	Data          []byte                 `protobuf:"bytes,2,opt,name=data,proto3" json:"data,omitempty"`         // a file, in place of text: any format importers/files knows
+	Password      string                 `protobuf:"bytes,3,opt,name=password,proto3" json:"password,omitempty"` // opens the certificates in the file
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -5557,10 +5577,26 @@ func (x *ParseLinksRequest) GetText() string {
 	return ""
 }
 
+func (x *ParseLinksRequest) GetData() []byte {
+	if x != nil {
+		return x.Data
+	}
+	return nil
+}
+
+func (x *ParseLinksRequest) GetPassword() string {
+	if x != nil {
+		return x.Password
+	}
+	return ""
+}
+
 type Nodes struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Nodes         []*Node                `protobuf:"bytes,1,rep,name=nodes,proto3" json:"nodes,omitempty"`
 	Skipped       []*Skipped             `protobuf:"bytes,2,rep,name=skipped,proto3" json:"skipped,omitempty"`
+	NeedsPassword bool                   `protobuf:"varint,3,opt,name=needs_password,json=needsPassword,proto3" json:"needs_password,omitempty"` // a certificate in the file needs its password; nothing was read
+	Signed        bool                   `protobuf:"varint,4,opt,name=signed,proto3" json:"signed,omitempty"`                                    // the file has a signature, which nobody checked
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -5609,13 +5645,29 @@ func (x *Nodes) GetSkipped() []*Skipped {
 	return nil
 }
 
+func (x *Nodes) GetNeedsPassword() bool {
+	if x != nil {
+		return x.NeedsPassword
+	}
+	return false
+}
+
+func (x *Nodes) GetSigned() bool {
+	if x != nil {
+		return x.Signed
+	}
+	return false
+}
+
 type Node struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Name          string                 `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`
 	Protocol      string                 `protobuf:"bytes,2,opt,name=protocol,proto3" json:"protocol,omitempty"`
-	Options       []byte                 `protobuf:"bytes,3,opt,name=options,proto3" json:"options,omitempty"` // JSON
+	Options       []byte                 `protobuf:"bytes,3,opt,name=options,proto3" json:"options,omitempty"` // JSON, or an OpenVPN server's profile
 	Server        string                 `protobuf:"bytes,4,opt,name=server,proto3" json:"server,omitempty"`
 	Warning       string                 `protobuf:"bytes,5,opt,name=warning,proto3" json:"warning,omitempty"`
+	Username      string                 `protobuf:"bytes,6,opt,name=username,proto3" json:"username,omitempty"` // the sign-in the file came with, never part of the options
+	Password      string                 `protobuf:"bytes,7,opt,name=password,proto3" json:"password,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -5681,6 +5733,20 @@ func (x *Node) GetServer() string {
 func (x *Node) GetWarning() string {
 	if x != nil {
 		return x.Warning
+	}
+	return ""
+}
+
+func (x *Node) GetUsername() string {
+	if x != nil {
+		return x.Username
+	}
+	return ""
+}
+
+func (x *Node) GetPassword() string {
+	if x != nil {
+		return x.Password
 	}
 	return ""
 }
@@ -6555,7 +6621,7 @@ const file_splitroute_v1_supervisor_proto_rawDesc = "" +
 	"\x1esplitroute/v1/supervisor.proto\x12\rsplitroute.v1\x1a\x1fgoogle/protobuf/timestamp.proto\"C\n" +
 	"\fApplyRequest\x123\n" +
 	"\bsnapshot\x18\x01 \x01(\v2\x17.splitroute.v1.SnapshotR\bsnapshot\"\x0f\n" +
-	"\rApplyResponse\"\xf6\a\n" +
+	"\rApplyResponse\"\xca\b\n" +
 	"\bSnapshot\x12\x10\n" +
 	"\x03vpn\x18\x01 \x01(\bR\x03vpn\x12\x19\n" +
 	"\blists_on\x18\x02 \x01(\bR\alistsOn\x12\x1a\n" +
@@ -6577,7 +6643,9 @@ const file_splitroute_v1_supervisor_proto_rawDesc = "" +
 	"\vkill_switch\x18\x0f \x01(\bR\n" +
 	"killSwitch\x12&\n" +
 	"\x0fkill_switch_lan\x18\x10 \x01(\bR\rkillSwitchLan\x12,\n" +
-	"\x12kill_switch_always\x18\x1b \x01(\bR\x10killSwitchAlways\x123\n" +
+	"\x12kill_switch_always\x18\x1b \x01(\bR\x10killSwitchAlways\x12(\n" +
+	"\x10block_dns_bypass\x18\x1d \x01(\bR\x0eblockDnsBypass\x12(\n" +
+	"\x10kill_switch_from\x18\x1e \x03(\tR\x0ekillSwitchFrom\x123\n" +
 	"\atunnels\x18\x11 \x03(\v2\x19.splitroute.v1.TunnelSpecR\atunnels\x12-\n" +
 	"\x05lists\x18\x12 \x03(\v2\x17.splitroute.v1.ListSpecR\x05lists\x12!\n" +
 	"\ftls_fragment\x18\x14 \x01(\bR\vtlsFragment\x12.\n" +
@@ -7050,18 +7118,24 @@ const file_splitroute_v1_supervisor_proto_rawDesc = "" +
 	"\rkey_encrypted\x18\x03 \x01(\bR\fkeyEncrypted\x12\x18\n" +
 	"\ascripts\x18\x04 \x03(\tR\ascripts\x12'\n" +
 	"\x0fscript_security\x18\x05 \x01(\x05R\x0escriptSecurity\x12\x18\n" +
-	"\arefused\x18\x06 \x01(\tR\arefused\"'\n" +
+	"\arefused\x18\x06 \x01(\tR\arefused\"W\n" +
 	"\x11ParseLinksRequest\x12\x12\n" +
-	"\x04text\x18\x01 \x01(\tR\x04text\"d\n" +
+	"\x04text\x18\x01 \x01(\tR\x04text\x12\x12\n" +
+	"\x04data\x18\x02 \x01(\fR\x04data\x12\x1a\n" +
+	"\bpassword\x18\x03 \x01(\tR\bpassword\"\xa3\x01\n" +
 	"\x05Nodes\x12)\n" +
 	"\x05nodes\x18\x01 \x03(\v2\x13.splitroute.v1.NodeR\x05nodes\x120\n" +
-	"\askipped\x18\x02 \x03(\v2\x16.splitroute.v1.SkippedR\askipped\"\x82\x01\n" +
+	"\askipped\x18\x02 \x03(\v2\x16.splitroute.v1.SkippedR\askipped\x12%\n" +
+	"\x0eneeds_password\x18\x03 \x01(\bR\rneedsPassword\x12\x16\n" +
+	"\x06signed\x18\x04 \x01(\bR\x06signed\"\xba\x01\n" +
 	"\x04Node\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12\x1a\n" +
 	"\bprotocol\x18\x02 \x01(\tR\bprotocol\x12\x18\n" +
 	"\aoptions\x18\x03 \x01(\fR\aoptions\x12\x16\n" +
 	"\x06server\x18\x04 \x01(\tR\x06server\x12\x18\n" +
-	"\awarning\x18\x05 \x01(\tR\awarning\"7\n" +
+	"\awarning\x18\x05 \x01(\tR\awarning\x12\x1a\n" +
+	"\busername\x18\x06 \x01(\tR\busername\x12\x1a\n" +
+	"\bpassword\x18\a \x01(\tR\bpassword\"7\n" +
 	"\aSkipped\x12\x14\n" +
 	"\x05label\x18\x01 \x01(\tR\x05label\x12\x16\n" +
 	"\x06reason\x18\x02 \x01(\tR\x06reason\"`\n" +

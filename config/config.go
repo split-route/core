@@ -347,6 +347,32 @@ func ValidTunExclude(cidrs []string, fakeRange string) error {
 	return nil
 }
 
+// MaxOtherVPN is the most addresses ValidOtherVPN takes: one for each other VPN.
+const MaxOtherVPN = 4
+
+// ValidOtherVPN checks this machine's addresses in other VPNs, which the kill switch lets traffic leave from: single IPv4 addresses in
+// their canonical form. Never a network: an internet provider may give out addresses of the same range. None of this VPN's own either.
+func ValidOtherVPN(addrs []string, fakeRange string) error {
+	if len(addrs) > MaxOtherVPN {
+		return fmt.Errorf("other vpn: at most %d addresses", MaxOtherVPN)
+	}
+	if fakeRange == "" {
+		fakeRange = DefaultFakeIPRange
+	}
+	for _, s := range addrs {
+		a, err := netip.ParseAddr(s)
+		if err != nil || !a.Is4() || a.String() != s || !a.IsGlobalUnicast() {
+			return fmt.Errorf("other vpn: %q must be one IPv4 address, like 100.92.0.7", s)
+		}
+		for _, o := range []string{TunAddress, fakeRange} {
+			if q, err := netip.ParsePrefix(o); err == nil && q.Masked().Contains(a) {
+				return fmt.Errorf("other vpn: %q is an address this VPN itself uses (%s)", s, q.Masked())
+			}
+		}
+	}
+	return nil
+}
+
 // DNSTypes are the values of DNS.Type.
 var DNSTypes = []string{"", "udp", "tcp", "tls", "https", "quic", "h3"}
 
@@ -623,7 +649,7 @@ type protocol struct {
 	denyStored map[string]bool
 }
 
-// HasSession reports whether the protocol is a login session (OpenVPN, OpenConnect, SSTP, IKEv2) and not a stateless proxy: such a
+// HasSession reports whether the protocol is a login session (OpenVPN, OpenConnect, SSTP, IKEv1, IKEv2) and not a stateless proxy: such a
 // tunnel is loaded only when it is selected or a list names it, Auto Select never picks it, and a wrong password is never
 // retried by itself.
 func HasSession(name string) bool { return protocols[name].session }
@@ -638,6 +664,8 @@ var protocols = map[string]protocol{
 	// sign in with a pre-shared key or a client certificate instead; those are the server's settings and stay in the options.
 	"sstp":  {typ: "sstp-client", endpoint: true, session: true, deny: onDemandDenied, denyStored: signInNotStored},
 	"ikev2": {typ: "ikev2-client", endpoint: true, session: true, deny: onDemandDenied, denyStored: signInNotStored},
+	// IKEv1 (Cisco's IPsec) is the engine's own: sing-box has none. Its user name and password (XAUTH) come from the app like IKEv2's.
+	"ikev1": {typ: IKEv1Type, endpoint: true, session: true, denyStored: signInNotStored},
 	// Proxy protocols: sing-box outbounds with no session of their own, so the
 	// engine reports them as ready (usable once it runs), not connected. Their
 	// options come from importers/links.
@@ -771,6 +799,8 @@ func (t Tunnel) options(p protocol) (map[string]any, error) {
 		err = checkSSTP(o)
 	case "ikev2":
 		err = checkIKEv2(o)
+	case "ikev1":
+		err = checkIKEv1(o)
 	case "masque":
 		err = checkMASQUE(o)
 	case "naive":

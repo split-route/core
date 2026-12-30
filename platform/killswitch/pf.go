@@ -25,6 +25,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 )
@@ -57,7 +58,10 @@ const tunNet = "172.19.0.0/30"
 // directly, and an application's socket to them would otherwise be blocked. The pass rules for lo0 and the tun are stateless:
 // a `flags S/SA keep state` rule only matches a SYN, so a flow that began before the
 // rules loaded (or whose state was dropped) would fall through to the block.
-func rules(lan bool, exclude []netip.Prefix) string {
+//
+// from are this machine's addresses in other VPNs. They are matched like the tun's, by source address and for the same reason. What
+// leaves from one goes into that VPN's interface; that VPN's own packets to its servers are root's sockets.
+func rules(lan bool, exclude []netip.Prefix, from []netip.Addr) string {
 	r := []string{
 		"pass quick on lo0 all no state",
 		"pass out quick inet from " + tunNet + " to any no state",
@@ -76,7 +80,34 @@ func rules(lan bool, exclude []netip.Prefix) string {
 		}
 		r = append(r, "pass out quick "+family+" from any to "+p.String())
 	}
+	for _, a := range from {
+		r = append(r, "pass out quick inet from "+a.String()+" to any no state")
+	}
 	return strings.Join(append(r, "block drop out quick all"), "\n") + "\n"
+}
+
+// onNetwork is whether an address is this machine's on a network rather than in a VPN, whose interface is point to point. Letting traffic
+// leave from such an address would take the kill switch apart. An address no interface has yet is fine: that VPN is off. Tests replace it.
+var onNetwork = func(a netip.Addr) bool {
+	ifs, err := net.Interfaces()
+	if err != nil {
+		return true // when in doubt, block
+	}
+	for _, i := range ifs {
+		if i.Flags&net.FlagPointToPoint != 0 {
+			continue
+		}
+		addrs, err := i.Addrs()
+		if err != nil {
+			return true
+		}
+		for _, x := range addrs {
+			if p, err := netip.ParsePrefix(x.String()); err == nil && p.Addr() == a {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 var pfToken = regexp.MustCompile(`Token\s*:\s*(\d+)`)
@@ -105,7 +136,7 @@ func NewPF(stateDir, anchor string) *PF {
 
 // Set makes the anchor match the snapshot. Arming reloads the rules every time
 // (cheap, and it undoes a flush by another tool or `killswitch off`).
-func (k *PF) Set(on, lan bool, exclude []netip.Prefix) error {
+func (k *PF) Set(on, lan bool, exclude []netip.Prefix, from []netip.Addr) error {
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	var err error
@@ -115,7 +146,7 @@ func (k *PF) Set(on, lan bool, exclude []netip.Prefix) error {
 		if lan {
 			mark = markLAN
 		}
-		err = k.arm(mark, exclude)
+		err = k.arm(mark, exclude, from)
 	case k.armed || !k.synced:
 		err = k.disarm()
 	}
@@ -141,7 +172,7 @@ func (k *PF) writeMarker(mark string) error {
 // Restore loads the rules again if a marker says the last run left them in force: pf is empty
 // after a reboot, and the network must not be open until the app sends its snapshot. An
 // unreadable marker arms too (without the LAN): when in doubt, block. The networks the tun leaves out are not recorded: they are
-// blocked too until the snapshot names them again. True: only the replacement of the service left them.
+// blocked too until the snapshot names them again, and so is what leaves from other VPNs' addresses. True: only the replacement of the service left them.
 func (k *PF) Restore() bool {
 	b, err := os.ReadFile(k.marker)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -153,7 +184,7 @@ func (k *PF) Restore() bool {
 	}
 	k.mu.Lock()
 	defer k.mu.Unlock()
-	if err := k.arm(mark, nil); err != nil {
+	if err := k.arm(mark, nil, nil); err != nil {
 		k.err = err.Error()
 		log.Printf("%v", err)
 		return false
@@ -184,14 +215,22 @@ func (k *PF) HoldForUpdate() (lift func() error, err error) {
 	}
 	k.mu.Lock()
 	defer k.mu.Unlock()
-	if err := k.arm(markUpdate, nil); err != nil {
+	if err := k.arm(markUpdate, nil, nil); err != nil {
 		_ = k.disarm() // half armed is no protection, and nobody would lift it
 		return none, err
 	}
-	return func() error { return k.Set(false, false, nil) }, nil
+	return func() error { return k.Set(false, false, nil, nil) }, nil
 }
 
-func (k *PF) arm(mark string, exclude []netip.Prefix) error {
+func (k *PF) arm(mark string, exclude []netip.Prefix, from []netip.Addr) error {
+	// Left out, not refused: joining a network that gives this machine that address must not stop the VPN.
+	from = slices.DeleteFunc(slices.Clone(from), func(a netip.Addr) bool {
+		bad := onNetwork(a)
+		if bad {
+			log.Print("kill switch: an address given for another VPN is this machine's on its network: not let through")
+		}
+		return bad
+	})
 	// The marker first: rules without one would not survive a reboot, so refuse to start unprotected.
 	if err := k.writeMarker(mark); err != nil {
 		return fmt.Errorf("kill switch: write marker: %w", err)
@@ -205,7 +244,7 @@ func (k *PF) arm(mark string, exclude []netip.Prefix) error {
 			k.token = m[1]
 		}
 	}
-	if out, err := k.run([]string{"-a", k.anchor, "-f", "-"}, rules(mark != markNoLAN, exclude)); err != nil {
+	if out, err := k.run([]string{"-a", k.anchor, "-f", "-"}, rules(mark != markNoLAN, exclude, from)); err != nil {
 		return fmt.Errorf("kill switch: load rules: %w: %s", err, strings.TrimSpace(out))
 	}
 	k.armed, k.synced = true, true

@@ -120,7 +120,11 @@ func (a *Supervisor) Apply(s api.Snapshot) error {
 	for i, p := range tun.Exclude {
 		exclude[i] = netip.MustParsePrefix(p) // checked by Validate
 	}
-	if err := a.ks.Set(s.KillSwitch && (s.VPN || s.KillSwitchAlways), s.KillSwitchLAN, exclude); err != nil {
+	from := make([]netip.Addr, len(s.KillSwitchFrom))
+	for i, p := range s.KillSwitchFrom {
+		from[i] = netip.MustParseAddr(p) // checked by Validate
+	}
+	if err := a.ks.Set(s.KillSwitch && (s.VPN || s.KillSwitchAlways), s.KillSwitchLAN, exclude, from); err != nil {
 		return err
 	}
 	for _, id := range s.Retry {
@@ -439,6 +443,9 @@ func signInOptions(t api.TunnelSpec) (json.RawMessage, error) {
 	// The engine refuses to start with an IKEv2 client that has nothing to sign in with, and every tunnel would go down with it.
 	if t.Protocol == api.ProtocolIKEv2 && t.Username == "" && !config.IKEv2SignsInWithoutUser(o) {
 		return nil, errors.New("this server needs a user name, a pre-shared key or a client certificate")
+	}
+	if t.Protocol == api.ProtocolIKEv1 && t.Username == "" && !config.IKEv1SignsInWithoutUser(o) {
+		return nil, errors.New("this server needs a user name")
 	}
 	return json.Marshal(o)
 }

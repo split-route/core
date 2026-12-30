@@ -8,7 +8,7 @@ import (
 
 // Switch is what the supervisor needs (supervisor.KillSwitch): the platform packages never import the supervisor.
 type Switch interface {
-	Set(on, lan bool, exclude []netip.Prefix) error
+	Set(on, lan bool, exclude []netip.Prefix, from []netip.Addr) error
 	Restore() (updating bool)
 	Status() (armed bool, err string)
 }
@@ -27,7 +27,7 @@ type unsupported struct{}
 
 var errUnsupported = errors.New("kill switch: not supported on this system yet")
 
-func (unsupported) Set(on, _ bool, _ []netip.Prefix) error {
+func (unsupported) Set(on, _ bool, _ []netip.Prefix, _ []netip.Addr) error {
 	if on {
 		return errUnsupported
 	}

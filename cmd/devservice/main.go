@@ -85,9 +85,9 @@ func (e *engine) Close() error {
 
 type noKillSwitch struct{}
 
-func (noKillSwitch) Set(bool, bool, []netip.Prefix) error { return nil }
-func (noKillSwitch) Restore() bool                        { return false }
-func (noKillSwitch) Status() (bool, string)               { return false, "" }
+func (noKillSwitch) Set(bool, bool, []netip.Prefix, []netip.Addr) error { return nil }
+func (noKillSwitch) Restore() bool                                      { return false }
+func (noKillSwitch) Status() (bool, string)                             { return false, "" }
 
 type noNetwork struct{}
 

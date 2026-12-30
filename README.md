@@ -20,7 +20,8 @@ tests, and the plan is in `PLAN.md`.
 | `cmd/splitrouted` | The desktop daemon | yes |
 | `status` | What a running instance reports: tunnel states, challenges, events, traffic counters | no |
 | `warp` | Cloudflare WARP accounts, and their keys to engine options | no |
-| `importers/...` | Share links, `.ovpn` and sing-box JSON to tunnel options, fail-closed | no |
+| `importers/...` | Share links, `.ovpn`, sing-box JSON and the files of other VPN clients (`.mobileconfig`, `.sswan`, `.pcf`, `.pbk`, AnyConnect profiles) to tunnel options, fail-closed | no |
+| `ikev1` | The IKEv1 client: sing-box has none | no |
 
 ## License
 

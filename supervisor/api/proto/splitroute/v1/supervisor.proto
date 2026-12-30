@@ -97,6 +97,10 @@ message Snapshot {
   bool kill_switch = 15;
   bool kill_switch_lan = 16;
   bool kill_switch_always = 27; // with kill_switch: block while the VPN is switched off too (API rev 48; an older service lifts the block then)
+  bool block_dns_bypass = 29; // refuse the encrypted DNS applications ask by themselves; not done yet, so the service ignores it
+  // API rev 53: this machine's own IPv4 addresses in other VPNs, such as NetBird: the kill switch lets what leaves from them pass. macOS only;
+  // other systems ignore it, and an older service blocks that traffic.
+  repeated string kill_switch_from = 30;
   repeated TunnelSpec tunnels = 17;
   repeated ListSpec lists = 18;
   bool tls_fragment = 20; // API rev 30: split the TLS handshake of vless, vmess and trojan tunnels into several TCP packets
@@ -607,17 +611,25 @@ message TunnelCheck {
   string refused = 6;
 }
 
-message ParseLinksRequest { string text = 1; }
+message ParseLinksRequest {
+  string text = 1;
+  bytes data = 2; // a file, in place of text: any format importers/files knows
+  string password = 3; // opens the certificates in the file
+}
 message Nodes {
   repeated Node nodes = 1;
   repeated Skipped skipped = 2;
+  bool needs_password = 3; // a certificate in the file needs its password; nothing was read
+  bool signed = 4; // the file has a signature, which nobody checked
 }
 message Node {
   string name = 1;
   string protocol = 2;
-  bytes options = 3; // JSON
+  bytes options = 3; // JSON, or an OpenVPN server's profile
   string server = 4;
   string warning = 5;
+  string username = 6; // the sign-in the file came with, never part of the options
+  string password = 7;
 }
 message Skipped {
   string label = 1;

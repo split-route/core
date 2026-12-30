@@ -306,7 +306,9 @@ func newContext(d config.DNS) (context.Context, *dnsSettings) {
 	registerPool(obs)
 	registerSelector(obs)
 	registerPlain(obs)
-	ctx := box.Context(context.Background(), include.InboundRegistry(), obs, include.EndpointRegistry(), reg,
+	eps := include.EndpointRegistry()
+	registerIKEv1(eps)
+	ctx := box.Context(context.Background(), include.InboundRegistry(), obs, eps, reg,
 		include.ServiceRegistry(), include.CertificateProviderRegistry())
 	service.MustRegisterPtr(ctx, &poolState{picker: pool.New()})
 	return ctx, set

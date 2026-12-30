@@ -27,6 +27,7 @@ type Backend interface {
 	Test(ids []string, o TestOptions) map[string]TestResult
 	CheckProfile(text string) (TunnelCheck, error)
 	ParseLinks(text string) (Nodes, error)
+	ParseFile(data []byte, password string) (Nodes, error)
 	ParseEntries(text, format string, wantLines bool) (Entries, error)
 	CheckRuleSet(data []byte) (RuleSetInfo, error)
 	CheckRules(spec config.RuleSpec) error

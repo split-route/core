@@ -40,17 +40,53 @@ const loadRules = "-E|-a " + testAnchor + " -f -"
 
 // The networks the tun leaves out pass, each as a rule of its own before the block, and nothing else changes.
 func TestRulesLetTheExcludedNetworksPass(t *testing.T) {
-	r := rules(false, []netip.Prefix{netip.MustParsePrefix("203.0.113.0/24"), netip.MustParsePrefix("2001:db8::/32")})
-	want := strings.TrimSuffix(rules(false, nil), "block drop out quick all\n") +
+	r := rules(false, []netip.Prefix{netip.MustParsePrefix("203.0.113.0/24"), netip.MustParsePrefix("2001:db8::/32")}, nil)
+	want := strings.TrimSuffix(rules(false, nil, nil), "block drop out quick all\n") +
 		"pass out quick inet from any to 203.0.113.0/24\npass out quick inet6 from any to 2001:db8::/32\nblock drop out quick all\n"
 	if r != want {
 		t.Errorf("got:\n%s\nwant:\n%s", r, want)
 	}
 }
 
+// What leaves from an address in another VPN passes, only from that one address, and before the block.
+func TestRulesLetAnotherVPNPass(t *testing.T) {
+	want := strings.TrimSuffix(rules(false, nil, nil), "block drop out quick all\n") + "pass out quick inet from 100.92.0.7 to any no state\nblock drop out quick all\n"
+	if r := rules(false, nil, []netip.Addr{netip.MustParseAddr("100.92.0.7")}); r != want {
+		t.Errorf("got:\n%s\nwant:\n%s", r, want)
+	}
+}
+
+// The address this machine has on its network would let everything out: it never gets a rule, and the switch arms all the same.
+func TestArmNeverLetsTheNetworksOwnAddressPass(t *testing.T) {
+	old := onNetwork
+	t.Cleanup(func() { onNetwork = old })
+	onNetwork = func(a netip.Addr) bool { return a.String() == "192.168.1.45" }
+	k := NewPF(t.TempDir(), testAnchor)
+	var loaded string
+	k.run = func(_ []string, stdin string) (string, error) {
+		if stdin != "" {
+			loaded = stdin
+		}
+		return "", nil
+	}
+	if err := k.Set(true, false, nil, []netip.Addr{netip.MustParseAddr("192.168.1.45"), netip.MustParseAddr("100.92.0.7")}); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(loaded, "192.168.1.45") || !strings.Contains(loaded, "from 100.92.0.7 to any") {
+		t.Errorf("rules:\n%s", loaded)
+	}
+}
+
+// The real check, against this machine: every address of an interface that is not point to point counts, and one nobody has does not.
+func TestOnNetwork(t *testing.T) {
+	if !onNetwork(netip.MustParseAddr("127.0.0.1")) || onNetwork(netip.MustParseAddr("192.0.2.1")) {
+		t.Error("the loopback's address is on an interface that is no VPN, and 192.0.2.1 on none")
+	}
+}
+
 func TestRules(t *testing.T) {
 	for _, lan := range []bool{false, true} {
-		r := rules(lan, nil)
+		r := rules(lan, nil, nil)
 		if !strings.HasSuffix(r, "block drop out quick all\n") {
 			t.Errorf("lan=%v: the block rule must be last:\n%s", lan, r)
 		}
@@ -71,7 +107,7 @@ func TestRules(t *testing.T) {
 
 func TestArmThenDisarm(t *testing.T) {
 	k, p := newTest(t)
-	if err := k.Set(true, false, nil); err != nil {
+	if err := k.Set(true, false, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	if got := strings.Join(p.calls, "|"); got != loadRules {
@@ -84,7 +120,7 @@ func TestArmThenDisarm(t *testing.T) {
 		t.Fatal("not armed")
 	}
 	p.calls = nil
-	if err := k.Set(false, false, nil); err != nil {
+	if err := k.Set(false, false, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	if got := strings.Join(p.calls, "|"); got != "-a "+testAnchor+" -F all|-X 4242" {
@@ -98,11 +134,11 @@ func TestArmThenDisarm(t *testing.T) {
 // The marker stays when the flush failed: the rules may still be loaded, so a reboot must restore them.
 func TestMarkerSurvivesAFailedFlush(t *testing.T) {
 	k, p := newTest(t)
-	if err := k.Set(true, true, nil); err != nil {
+	if err := k.Set(true, true, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	p.fail = "-F all"
-	if err := k.Set(false, false, nil); err == nil {
+	if err := k.Set(false, false, nil, nil); err == nil {
 		t.Fatal("a failed flush was reported as done")
 	}
 	if b, _ := os.ReadFile(k.marker); string(b) != "lan\n" {
@@ -149,7 +185,7 @@ func TestArmRefusesWithoutAMarker(t *testing.T) {
 		t.Fatal(err)
 	}
 	k.marker = filepath.Join(blocker, markerName) // the directory is a file: the write fails
-	if err := k.Set(true, false, nil); err == nil {
+	if err := k.Set(true, false, nil, nil); err == nil {
 		t.Fatal("armed without a marker")
 	}
 	if len(p.calls) != 0 {
@@ -160,7 +196,7 @@ func TestArmRefusesWithoutAMarker(t *testing.T) {
 func TestRefusesToStartUnprotected(t *testing.T) {
 	k, p := newTest(t)
 	p.fail = "-f -"
-	if err := k.Set(true, false, nil); err == nil {
+	if err := k.Set(true, false, nil, nil); err == nil {
 		t.Fatal("armed without the rules")
 	}
 	if armed, msg := k.Status(); armed || msg == "" {
@@ -170,8 +206,8 @@ func TestRefusesToStartUnprotected(t *testing.T) {
 
 func TestRearmsEveryTimeAndOffFlushesOnlyWhenUnknown(t *testing.T) {
 	k, p := newTest(t)
-	_ = k.Set(true, false, nil)
-	_ = k.Set(true, false, nil)
+	_ = k.Set(true, false, nil, nil)
+	_ = k.Set(true, false, nil, nil)
 	all := strings.Join(p.calls, "|")
 	if n := strings.Count(all, "-f -"); n != 2 {
 		t.Fatalf("rules loaded %d times, want 2 (undoes an outside flush)", n)
@@ -181,8 +217,8 @@ func TestRearmsEveryTimeAndOffFlushesOnlyWhenUnknown(t *testing.T) {
 	}
 	// A fresh service doesn't know what the last run left: the first "off" flushes once, then it stays quiet.
 	k2, q := newTest(t)
-	_ = k2.Set(false, false, nil)
-	_ = k2.Set(false, false, nil)
+	_ = k2.Set(false, false, nil, nil)
+	_ = k2.Set(false, false, nil, nil)
 	if len(q.calls) != 1 || !strings.Contains(q.calls[0], "-F all") {
 		t.Fatalf("off calls = %v", q.calls)
 	}
@@ -190,10 +226,10 @@ func TestRearmsEveryTimeAndOffFlushesOnlyWhenUnknown(t *testing.T) {
 
 func TestUnsupportedRefusesToArm(t *testing.T) {
 	var u unsupported
-	if u.Set(true, false, nil) == nil {
+	if u.Set(true, false, nil, nil) == nil {
 		t.Error("armed on a system with no kill switch")
 	}
-	if u.Set(false, false, nil) != nil {
+	if u.Set(false, false, nil, nil) != nil {
 		t.Error("off must always work")
 	}
 }

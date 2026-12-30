@@ -24,7 +24,7 @@ type Endpoint struct {
 var ErrNoServerAddress = errors.New("the server has no address of its own")
 
 // udpProtocols are the protocols that carry nothing over TCP.
-var udpProtocols = map[string]bool{"wireguard": true, "hysteria": true, "hysteria2": true, "tuic": true}
+var udpProtocols = map[string]bool{"wireguard": true, "hysteria": true, "hysteria2": true, "tuic": true, "ikev1": true}
 
 // TunnelEndpoint reads the server of a tunnel from its protocol and options (the ones an importer returned). An OpenVPN
 // tunnel with several remotes gives the first; it is UDP only when no remote uses TCP.
@@ -89,7 +89,7 @@ func TunnelEndpoint(protocol string, options json.RawMessage) (Endpoint, error) 
 		switch {
 		case protocol == "sstp" || protocol == "masque" || protocol == "naive":
 			o.ServerPort = 443.0
-		case protocol == "ikev2" && (ikeTransport == "udp" || ikeTransport == ""):
+		case protocol == "ikev1", protocol == "ikev2" && (ikeTransport == "udp" || ikeTransport == ""):
 			o.ServerPort = 500.0
 		case protocol == "ikev2":
 			o.ServerPort = 4500.0

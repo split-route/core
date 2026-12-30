@@ -95,13 +95,13 @@ func (p *ksPlatform) SetKillSwitch(on bool, v4, v6 string) error {
 func TestKillSwitchArmsAndReleases(t *testing.T) {
 	p := &ksPlatform{}
 	k := newKillSwitch(p)
-	if err := k.Set(true, false, nil); err != nil {
+	if err := k.Set(true, false, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	if armed, e := k.Status(); !armed || e != "" || !p.on || p.v4 != "0.0.0.0/0" || p.v6 != "::/0" {
 		t.Fatalf("armed=%v err=%q platform=%+v", armed, e, p)
 	}
-	if err := k.Set(false, false, nil); err != nil {
+	if err := k.Set(false, false, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	if armed, _ := k.Status(); armed || p.on || p.v4 != "" || p.v6 != "" {
@@ -112,7 +112,7 @@ func TestKillSwitchArmsAndReleases(t *testing.T) {
 func TestKillSwitchRefusalStopsTheApplyButReleaseNever(t *testing.T) {
 	p := &ksPlatform{fail: errors.New("the VPN permission was revoked")}
 	k := newKillSwitch(p)
-	if err := k.Set(true, true, nil); err == nil {
+	if err := k.Set(true, true, nil, nil); err == nil {
 		t.Fatal("arming that fails must fail the apply")
 	}
 	if armed, e := k.Status(); armed || e == "" {
@@ -120,17 +120,17 @@ func TestKillSwitchRefusalStopsTheApplyButReleaseNever(t *testing.T) {
 	}
 	// A re-arm that fails after an arm that worked is not armed either, whatever the phone still holds.
 	ok := newKillSwitch(&ksPlatform{})
-	if err := ok.Set(true, false, nil); err != nil {
+	if err := ok.Set(true, false, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	ok.p = &ksPlatform{fail: errors.New("no")}
-	if err := ok.Set(true, true, nil); err == nil {
+	if err := ok.Set(true, true, nil, nil); err == nil {
 		t.Fatal("must fail")
 	}
 	if armed, e := ok.Status(); armed || e == "" {
 		t.Fatalf("armed=%v err=%q", armed, e)
 	}
-	if err := k.Set(false, true, nil); err != nil {
+	if err := k.Set(false, true, nil, nil); err != nil {
 		t.Fatalf("turning it off must always work: %v", err)
 	}
 	if armed, _ := k.Status(); armed {

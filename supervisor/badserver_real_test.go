@@ -105,9 +105,11 @@ func TestAServerThatCannotBeReadKeepsConnectionsOpen(t *testing.T) {
 	_ = c.SetDeadline(time.Now().Add(10 * time.Second))
 	r := bufio.NewReader(c)
 	fmt.Fprint(c, "CONNECT 203.0.113.5:7 HTTP/1.1\r\nHost: 203.0.113.5:7\r\n\r\n")
-	if resp, err := http.ReadResponse(r, nil); err != nil || resp.StatusCode != http.StatusOK {
+	resp, err := http.ReadResponse(r, nil)
+	if err != nil || resp.StatusCode != http.StatusOK {
 		t.Fatalf("%v, %v", resp, err)
 	}
+	defer resp.Body.Close()
 	echo := func(when string) {
 		t.Helper()
 		fmt.Fprintln(c, when)

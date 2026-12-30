@@ -3,6 +3,7 @@ package config
 import (
 	"errors"
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 )
@@ -39,6 +40,77 @@ func checkIKEv2(o map[string]any) error {
 		if _, set := getFold(o, "ike_proposals"); set {
 			return errors.New("post_quantum chooses the IKE proposals itself: ike_proposals can't be set with it")
 		}
+	}
+	// The engine refuses to start with a proposal it can't read, and every tunnel would go down with it.
+	for _, key := range []string{"ike_proposals", "esp_proposals"} {
+		v, _ := getFold(o, key)
+		for _, p := range stringList(v) {
+			if err := CheckIKEv2Proposal(p, key == "ike_proposals"); err != nil {
+				return fmt.Errorf("%s: %q: %w", key, p, err)
+			}
+		}
+	}
+	return nil
+}
+
+// stringList is an option that is one string or a list of them.
+func stringList(v any) []string {
+	switch v := v.(type) {
+	case string:
+		return []string{v}
+	case []any:
+		var out []string
+		for _, x := range v {
+			if s, ok := x.(string); ok {
+				out = append(out, s)
+			}
+		}
+		return out
+	}
+	return nil
+}
+
+// The words of an IKEv2 proposal (sing-ikev2's proposal_parse.go).
+var (
+	ikev2Cipher    = regexp.MustCompile(`^aes(128|192|256)?$`)
+	ikev2AEAD      = regexp.MustCompile(`^(aes(128|192|256)gcm(16|128)?|chacha20poly1305)$`)
+	ikev2Integrity = regexp.MustCompile(`^sha(1|(2_)?(256|384|512))?$`)
+	ikev2PRF       = regexp.MustCompile(`^prfsha(1|256|384|512)$`)
+	ikev2Group     = regexp.MustCompile(`^(modp(1024|2048|3072|4096)|ecp(256|384|521)|curve25519|x25519)$`)
+	ikev2Extra     = regexp.MustCompile(`^ke[1-7]_(mlkem(768|1024)|modp(1024|2048|3072|4096)|ecp(256|384|521)|curve25519|x25519)$`)
+)
+
+// CheckIKEv2Proposal says why the engine can't offer a proposal ("aes256-sha256-modp2048"), or nil.
+func CheckIKEv2Proposal(p string, ike bool) error {
+	var cipher, aead, integrity, prf, group bool
+	for w := range strings.SplitSeq(strings.ToLower(strings.TrimSpace(p)), "-") {
+		switch {
+		case ikev2Cipher.MatchString(w):
+			cipher = true
+		case ikev2AEAD.MatchString(w):
+			aead = true
+		case ikev2Integrity.MatchString(w):
+			integrity = true
+		case ikev2PRF.MatchString(w):
+			prf = true
+		case ikev2Group.MatchString(w):
+			group = true
+		case !ike && (w == "none" || w == "modpnone" || w == "noesn"), ikev2Extra.MatchString(w):
+		default:
+			return fmt.Errorf("the algorithm %q isn't supported", w)
+		}
+	}
+	switch {
+	case !cipher && !aead:
+		return errors.New("it has no encryption")
+	case cipher && aead:
+		return errors.New("it mixes two kinds of encryption (GCM or ChaCha20 with CBC)")
+	case cipher && !integrity:
+		return errors.New("it has no integrity algorithm")
+	case ike && aead && !prf:
+		return errors.New("it has no PRF (prfsha256)")
+	case ike && !group:
+		return errors.New("it has no key exchange group")
 	}
 	return nil
 }

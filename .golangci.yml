@@ -44,6 +44,9 @@ linters:
       # A test's setup and teardown: a failure there shows as the test failing, not as a lost error.
       - path: _test\.go
         linters: [errcheck, nilerr]
+      # A datagram that can't be read or proven is dropped, as if it had not come: anyone can send one.
+      - path: ikev1/session\.go
+        linters: [nilerr]
 
 formatters:
   enable:

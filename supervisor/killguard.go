@@ -18,6 +18,7 @@ type killGuard struct {
 	mu      sync.Mutex
 	on, lan bool // what the last snapshot asked for
 	exclude []netip.Prefix
+	from    []netip.Addr
 	held    bool // a restart is under way, or failed
 	update  bool // held since the start, for the VPN the replaced service carried: only for a while (updateHold)
 	proxy   bool // the engine runs as a local proxy: no tun, nothing to hold
@@ -30,14 +31,14 @@ var updateHold = time.Minute
 func newKillGuard(ks KillSwitch) *killGuard { return &killGuard{ks: ks} }
 
 // Set is the snapshot's choice. While the barrier is up a request to disarm waits for the release.
-func (g *killGuard) Set(on, lan bool, exclude []netip.Prefix) error {
+func (g *killGuard) Set(on, lan bool, exclude []netip.Prefix, from []netip.Addr) error {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	g.on, g.lan, g.exclude = on, lan, exclude
+	g.on, g.lan, g.exclude, g.from = on, lan, exclude, from
 	if g.held && !on {
 		return nil
 	}
-	return g.ks.Set(on, lan, exclude)
+	return g.ks.Set(on, lan, exclude, from)
 }
 
 // Restore brings back what was in force. After an update of the service that is a barrier like a restart's: the new engine's start, or
@@ -81,7 +82,7 @@ func (g *killGuard) hold() {
 	if g.on {
 		return
 	}
-	if err := g.ks.Set(true, true, g.exclude); err != nil {
+	if err := g.ks.Set(true, true, g.exclude, g.from); err != nil {
 		log.Printf("restart barrier: %v (the restart goes ahead unprotected)", err)
 		g.held = false
 	}
@@ -95,7 +96,7 @@ func (g *killGuard) release() {
 		return
 	}
 	g.held, g.update = false, false
-	if err := g.ks.Set(g.on, g.lan, g.exclude); err != nil {
+	if err := g.ks.Set(g.on, g.lan, g.exclude, g.from); err != nil {
 		log.Printf("restart barrier: %v", err)
 	}
 }

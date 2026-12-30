@@ -108,8 +108,8 @@ type killSwitch struct {
 func newKillSwitch(p Platform) *killSwitch { return &killSwitch{p: p} }
 
 // Set arms the hole (the phone's VpnService holds it from now on) or releases it. An error stops the apply, so the VPN never comes
-// up believing it is protected. Turning it off always succeeds as far as the supervisor is concerned.
-func (k *killSwitch) Set(on, lan bool, exclude []netip.Prefix) error {
+// up believing it is protected. Other VPNs' addresses mean nothing here: a phone runs one VPN at a time. Turning it off always succeeds as far as the supervisor is concerned.
+func (k *killSwitch) Set(on, lan bool, exclude []netip.Prefix, _ []netip.Addr) error {
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	v4, v6 := holeRoutes(lan, exclude)

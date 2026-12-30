@@ -41,15 +41,16 @@ const ProtocolOpenVPN = "openvpn"
 // Username and Password in the spec, used and dropped, never part of the options.
 const ProtocolOpenConnect = "openconnect"
 
-// ProtocolSSTP and ProtocolIKEv2 take their sign-in the way OpenConnect does.
+// ProtocolSSTP, ProtocolIKEv2 and ProtocolIKEv1 take their sign-in the way OpenConnect does.
 const (
 	ProtocolSSTP  = "sstp"
 	ProtocolIKEv2 = "ikev2"
+	ProtocolIKEv1 = "ikev1"
 )
 
 // SignInBeside is whether the protocol's tunnel is options with the sign-in sent beside them (Username and Password).
 func SignInBeside(protocol string) bool {
-	return protocol == ProtocolOpenConnect || protocol == ProtocolSSTP || protocol == ProtocolIKEv2
+	return protocol == ProtocolOpenConnect || protocol == ProtocolSSTP || protocol == ProtocolIKEv2 || protocol == ProtocolIKEv1
 }
 
 // Credentials are kept in the daemon's memory only, while a tunnel is wanted.
@@ -118,9 +119,12 @@ type Snapshot struct {
 	KillSwitch    bool      `json:"kill_switch,omitempty"`
 	KillSwitchLAN bool      `json:"kill_switch_lan,omitempty"`
 	// KillSwitchAlways keeps the kill switch's block while the VPN is switched off too. API rev 48: an older service lifts it then.
-	KillSwitchAlways bool         `json:"kill_switch_always,omitempty"`
-	Tunnels          []TunnelSpec `json:"tunnels"`
-	Lists            []ListSpec   `json:"lists"`
+	KillSwitchAlways bool `json:"kill_switch_always,omitempty"`
+	// KillSwitchFrom are this machine's own addresses in other VPNs (config.ValidOtherVPN): the kill switch lets what leaves from them
+	// pass. macOS only. API rev 53: an older service blocks that traffic.
+	KillSwitchFrom []string     `json:"kill_switch_from,omitempty"`
+	Tunnels        []TunnelSpec `json:"tunnels"`
+	Lists          []ListSpec   `json:"lists"`
 	// Ordered applies Lists in their order, the first that matches deciding, and keeps no rule of its own for the local network: a
 	// list sends it where the person wants (config.Config.Ordered). Unset: block lists, then direct, then tunnel ones, after the LAN
 	// kept direct. API rev 38.
@@ -373,6 +377,13 @@ func (s Snapshot) Validate() error {
 			return err
 		}
 	}
+	fakeRange := ""
+	if s.DNS != nil {
+		fakeRange = s.DNS.FakeIPRange
+	}
+	if err := config.ValidOtherVPN(s.KillSwitchFrom, fakeRange); err != nil {
+		return err
+	}
 	if t := s.Tun; t != nil {
 		if err := t.UDPNAT.Validate(); err != nil {
 			return err
@@ -383,11 +394,7 @@ func (s Snapshot) Validate() error {
 		if t.MTU != 0 && (t.MTU < 1280 || t.MTU > config.MaxTunMTU) {
 			return fmt.Errorf("tun mtu %d must be 0 or from 1280 to %d", t.MTU, config.MaxTunMTU)
 		}
-		fake := ""
-		if s.DNS != nil {
-			fake = s.DNS.FakeIPRange
-		}
-		if err := config.ValidTunExclude(t.Exclude, fake); err != nil {
+		if err := config.ValidTunExclude(t.Exclude, fakeRange); err != nil {
 			return err
 		}
 	}
@@ -521,7 +528,7 @@ type LogLine struct {
 
 // APIRevision is bumped when the app needs something of the service that an older one would silently ignore (a new
 // snapshot field, say). The app compares it with the one it needs and says the service must be restarted.
-const APIRevision = 51 // 51: TryServers (an older service answers Unimplemented) and CheckNetwork's portal and clock (it never says so); 50: lists[].threat and the status's threats (an older service blocks the same and reports none); 49: usage and Usage (an older service records nothing and answers Unimplemented); 48: warp (an older service ignores it and connects without WARP, so the app says so), a WARP tunnel (tunnels[].warp; refused) with its state in the status, and WarpAccount, WarpInfo, WarpRemove, WarpScan and CheckNetwork (Unimplemented), and proxy.http_port (ignored); 47: rules by network (network_type, wifi_ssid, wifi_bssid, gateway_mac_address; an older service drops the condition, so the app never sends it such a rule), the dhcp resolver (refused), and dns.hosts, mdns, no_cache, cache_size and stale, and the tun's udp_* (ignored); 46: MASQUE and NaiveProxy tunnels, Hysteria2 through a realm, and DNS over HTTP/3 (an older service refuses the snapshot); 45: latency.down (the default server stopped answering while the network works; an older service never says so); 44: SpeedTest and DirectIp (an older service answers Unimplemented); 43: proxy.tun (the proxy beside the tun; an older service runs it in the tun's place) and a LAN proxy with no login (an older service refuses the snapshot); 42: tun.exclude (networks the tun leaves out; an older service keeps them in the VPN), the speed strategy (an older service refuses the snapshot) and SSTP and IKEv2 tunnels; 41: Connections also has the requests that rules refused (blocked; an older service leaves it empty); 40: Connections and CloseConnections (the connections the engine carries; an older service answers Unimplemented); 39: exclude_apps (Android applications the VPN leaves out; an older service puts them in the VPN); 38: ordered (lists apply in the order sent and the LAN is theirs to route; an older service applies block, direct, then tunnel lists and keeps the LAN direct); 37: dns.fallback and dns.direct (lists of resolvers asked in turn: more for the tunnels, and the ones for direct names, whose default is the system's own, asked from the physical interface so the kill switch lets them pass; an older service has one resolver for the tunnels and asks mDNSResponder for direct names); 36: proxy servers' names are asked of public resolvers in turn (UDP, TCP, then DoH and DoT with a fragmented handshake), skipping block-page answers, and bootstrap is gone; 35: Watch also carries auto select's own test results (auto_test), each as it is ready; 34: Watch (status, speeds and a heartbeat pushed to the app) and TestStream (a test's results as they are ready; an older service leaves the app to poll and to wait for Test); 33: auto select's per-connection strategies (round_robin, sticky) and AutoStatus.pooled; 32: latency (the service measures the default tunnel every ten minutes and on a change; an older service leaves the app to measure); 31: auto (the service tests the members and moves the default route; an older service keeps the selected tunnel); 30: tls_fragment and tls_record_fragment (an older service ignores them and sends the handshake whole); 29: proxy (a local SOCKS and HTTP proxy in place of the tun; an older service ignores it and runs the tun); 28: dns.port and dns.path, and dns.server may be a name (an older service accepts only an address on the protocol's own port); 27: dns.fake_ip and dns.fake_ip_range (fake addresses for names that resolve through a tunnel, off by default; an older service has none); 26: an OpenVPN tunnel asks the DNS resolvers its server pushes unless tunnels[].no_server_dns (an older service always uses the dns setting); 25: a tunnel can go through another (tunnels[].via) and a server's options can hold a shadowtls object (an older service would connect directly or refuse the key: the app sends neither to one); 24: dns (type and server of the tunnels' resolver) and tun (stack and MTU) in the snapshot (an older service ignores them); 23: rules can match the sniffed protocol, client and IP version (rules.protocol, client, ip_version: an older service would drop them and match everything else); 22: OpenConnect tunnels (options plus a sign-in in the spec, sent beside them and kept in memory); 21: more protocols (hysteria, socks, http, ssh, snell, WireGuard, and WireGuard files in parse_links), tcp_multi_path allowed; 20: stats has the current connection's totals (session); 19: stats can return the per-second speeds (since_speed); 18: stats is the traffic log by 5-minute bucket (since_bucket), not running counters; 17: stats and connected_since; 16: server_country (the country of each server, offline); 15: route_test and exit_ip, block IPv6; 14: block STUN and a default TLS fingerprint; 13: test methods (tcp, icmp, connect with a URL and a timeout); 12: rules and rule-set lists (check_rules, check_ruleset); 11: keyword, regexp, port, app and process list entries; 10: automatic bootstrap resolver; 9: block QUIC; 8: .srs lists (parse_entries data); 7: key password for an encrypted OpenVPN key; 6: final route; 5: bootstrap resolver; 4: kill switch (3: OpenVPN tunnels are tested by address)
+const APIRevision = 54 // 54: IKEv1 tunnels (refused), and ParseLinks on a file's bytes with a certificate password, its sign-ins, OpenVPN profiles and "signed" (an older service reads only text); 53: kill_switch_from (an older service blocks that traffic); 51: TryServers (an older service answers Unimplemented) and CheckNetwork's portal and clock (it never says so); 50: lists[].threat and the status's threats (an older service blocks the same and reports none); 49: usage and Usage (an older service records nothing and answers Unimplemented); 48: warp (an older service ignores it and connects without WARP, so the app says so), a WARP tunnel (tunnels[].warp; refused) with its state in the status, and WarpAccount, WarpInfo, WarpRemove, WarpScan and CheckNetwork (Unimplemented), and proxy.http_port (ignored); 47: rules by network (network_type, wifi_ssid, wifi_bssid, gateway_mac_address; an older service drops the condition, so the app never sends it such a rule), the dhcp resolver (refused), and dns.hosts, mdns, no_cache, cache_size and stale, and the tun's udp_* (ignored); 46: MASQUE and NaiveProxy tunnels, Hysteria2 through a realm, and DNS over HTTP/3 (an older service refuses the snapshot); 45: latency.down (the default server stopped answering while the network works; an older service never says so); 44: SpeedTest and DirectIp (an older service answers Unimplemented); 43: proxy.tun (the proxy beside the tun; an older service runs it in the tun's place) and a LAN proxy with no login (an older service refuses the snapshot); 42: tun.exclude (networks the tun leaves out; an older service keeps them in the VPN), the speed strategy (an older service refuses the snapshot) and SSTP and IKEv2 tunnels; 41: Connections also has the requests that rules refused (blocked; an older service leaves it empty); 40: Connections and CloseConnections (the connections the engine carries; an older service answers Unimplemented); 39: exclude_apps (Android applications the VPN leaves out; an older service puts them in the VPN); 38: ordered (lists apply in the order sent and the LAN is theirs to route; an older service applies block, direct, then tunnel lists and keeps the LAN direct); 37: dns.fallback and dns.direct (lists of resolvers asked in turn: more for the tunnels, and the ones for direct names, whose default is the system's own, asked from the physical interface so the kill switch lets them pass; an older service has one resolver for the tunnels and asks mDNSResponder for direct names); 36: proxy servers' names are asked of public resolvers in turn (UDP, TCP, then DoH and DoT with a fragmented handshake), skipping block-page answers, and bootstrap is gone; 35: Watch also carries auto select's own test results (auto_test), each as it is ready; 34: Watch (status, speeds and a heartbeat pushed to the app) and TestStream (a test's results as they are ready; an older service leaves the app to poll and to wait for Test); 33: auto select's per-connection strategies (round_robin, sticky) and AutoStatus.pooled; 32: latency (the service measures the default tunnel every ten minutes and on a change; an older service leaves the app to measure); 31: auto (the service tests the members and moves the default route; an older service keeps the selected tunnel); 30: tls_fragment and tls_record_fragment (an older service ignores them and sends the handshake whole); 29: proxy (a local SOCKS and HTTP proxy in place of the tun; an older service ignores it and runs the tun); 28: dns.port and dns.path, and dns.server may be a name (an older service accepts only an address on the protocol's own port); 27: dns.fake_ip and dns.fake_ip_range (fake addresses for names that resolve through a tunnel, off by default; an older service has none); 26: an OpenVPN tunnel asks the DNS resolvers its server pushes unless tunnels[].no_server_dns (an older service always uses the dns setting); 25: a tunnel can go through another (tunnels[].via) and a server's options can hold a shadowtls object (an older service would connect directly or refuse the key: the app sends neither to one); 24: dns (type and server of the tunnels' resolver) and tun (stack and MTU) in the snapshot (an older service ignores them); 23: rules can match the sniffed protocol, client and IP version (rules.protocol, client, ip_version: an older service would drop them and match everything else); 22: OpenConnect tunnels (options plus a sign-in in the spec, sent beside them and kept in memory); 21: more protocols (hysteria, socks, http, ssh, snell, WireGuard, and WireGuard files in parse_links), tcp_multi_path allowed; 20: stats has the current connection's totals (session); 19: stats can return the per-second speeds (since_speed); 18: stats is the traffic log by 5-minute bucket (since_bucket), not running counters; 17: stats and connected_since; 16: server_country (the country of each server, offline); 15: route_test and exit_ip, block IPv6; 14: block STUN and a default TLS fingerprint; 13: test methods (tcp, icmp, connect with a URL and a timeout); 12: rules and rule-set lists (check_rules, check_ruleset); 11: keyword, regexp, port, app and process list entries; 10: automatic bootstrap resolver; 9: block QUIC; 8: .srs lists (parse_entries data); 7: key password for an encrypted OpenVPN key; 6: final route; 5: bootstrap resolver; 4: kill switch (3: OpenVPN tunnels are tested by address)
 
 // Status is what the control socket returns for `status`.
 type Status struct {
@@ -675,6 +682,8 @@ type Node struct {
 	Options  json.RawMessage `json:"options"`
 	Server   string          `json:"server"` // host:port, for display
 	Warning  string          `json:"warning,omitempty"`
+	Username string          `json:"-"` // the sign-in the file came with
+	Password string          `json:"-"`
 }
 
 // Skipped is a link that was not imported. Label never holds credentials.
@@ -687,6 +696,9 @@ type Skipped struct {
 type Nodes struct {
 	Nodes   []Node    `json:"nodes"`
 	Skipped []Skipped `json:"skipped,omitempty"`
+
+	NeedsPassword bool `json:"needs_password,omitempty"` // a certificate in the file opens with a password; nothing was read
+	Signed        bool `json:"signed,omitempty"`         // the file has a signature, which nobody checked
 }
 
 // Entries is the answer to "parse_entries".
