@@ -29,6 +29,7 @@ func terminal(format string, a ...any) error { return terminalError{fmt.Errorf(f
 
 var (
 	errTimeout    = errors.New("the server doesn't answer")
+	errIgnored    = fmt.Errorf("%w", errTimeout) // not even the first message of Aggressive Mode
 	errSilent     = errors.New("the server stopped answering at the pre-shared key: the key is wrong, or UDP port 4500 is blocked")
 	errNoProposal = errors.New("the server accepts none of the offered encryption")
 	errClosed     = errors.New("the server ended the session")
@@ -73,13 +74,14 @@ var (
 
 // session is one IKE security association with the server, and the ESP ones made under it. One goroutine drives it.
 type session struct {
-	c     *Client
-	t     *transport
-	in    chan []byte
-	ci    cookie
-	cr    cookie
-	p     proposal
-	block cipher.Block
+	c       *Client
+	hurried bool // give up on an answer early
+	t       *transport
+	in      chan []byte
+	ci      cookie
+	cr      cookie
+	p       proposal
+	block   cipher.Block
 
 	keyID, keyD, keyA []byte
 	peerKE            []byte
@@ -259,7 +261,12 @@ func (s *session) phase1(ctx context.Context) error {
 		if s.c.rsaKey != nil {
 			first = append(first, certReq)
 		}
+		s.hurried = s.c.hurried()
 		r, err := s.exchange1(ctx, exchangeAggressive, append(first, s.vendors()...), false)
+		s.hurried = false
+		if errors.Is(err, errTimeout) {
+			return errIgnored
+		}
 		if err != nil {
 			return err
 		}
@@ -632,7 +639,11 @@ func (s *session) receive(raw []byte) (message, bool) {
 
 // wait sends packet, again and again, until accept takes an answer. With no packet it only waits.
 func (s *session) wait(ctx context.Context, packet []byte, accept func(m message, raw []byte) (bool, error)) error {
-	for _, d := range retransmits {
+	times := retransmits
+	if s.hurried {
+		times = times[:2]
+	}
+	for _, d := range times {
 		if packet != nil {
 			if err := s.t.sendIKE(packet); err != nil {
 				return err

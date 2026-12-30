@@ -2,6 +2,7 @@ package ikev1
 
 import (
 	"bytes"
+	"context"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/x509"
@@ -9,6 +10,7 @@ import (
 	"encoding/binary"
 	"encoding/pem"
 	"math/big"
+	"net"
 	"net/netip"
 	"strings"
 	"testing"
@@ -247,6 +249,52 @@ func TestRenewsItsKeys(t *testing.T) {
 	if !c.Status().Ready || s.logins != 1 {
 		t.Errorf("status %+v after %d sign-ins", c.Status(), s.logins)
 	}
+}
+
+// A server that drops an offer it doesn't take, instead of refusing it, still gets the group it wants: from the same address, before another.
+func TestTriesTheNextGroupWhenIgnored(t *testing.T) {
+	t.Parallel()
+	dead, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { dead.Close() })
+	s := startServer(t, &testServer{psk: "k", group: 5, mute: true})
+	c, packets := s.client(func(o *Options) {
+		o.Mode = "aggressive"
+		o.Lookup = func(context.Context, string) ([]netip.Addr, error) {
+			return []netip.Addr{netip.MustParseAddr("127.0.0.1"), netip.MustParseAddr("192.0.2.1")}, nil
+		}
+		dial := o.Dial
+		o.Dial = func(ctx context.Context, a netip.AddrPort) (net.Conn, error) {
+			if a.Addr().String() == "192.0.2.1" {
+				a = dead.LocalAddr().(*net.UDPAddr).AddrPort()
+			}
+			return dial(ctx, a)
+		}
+	})
+	start := time.Now()
+	ready(t, c)
+	if d := time.Since(start); d > 3*time.Second {
+		t.Errorf("it took %v: the first group had all the retransmissions", d)
+	}
+	echo(t, c, packets)
+}
+
+// Silence is no refusal: the server may be off, so it is asked again, and every group gets its turn again.
+func TestKeepsTryingWhenIgnored(t *testing.T) {
+	t.Parallel()
+	s := startServer(t, &testServer{psk: "k", group: 2, mute: true})
+	c, _ := s.client(func(o *Options) { o.Mode = "aggressive" })
+	until(t, "error", func() bool { return c.Status().LastError != nil })
+	time.Sleep(2500 * time.Millisecond) // both groups
+	if e := c.Status().Terminal; e != nil {
+		t.Fatalf("it gave up: %v", e)
+	}
+	s.mu.Lock()
+	s.group = 14
+	s.mu.Unlock()
+	ready(t, c)
 }
 
 func TestReconnects(t *testing.T) {

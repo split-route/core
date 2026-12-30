@@ -28,6 +28,7 @@ type testServer struct {
 	cert            *x509.Certificate
 	noNATT          bool
 	draft           bool
+	mute            bool // say nothing when nothing offered will do
 	downgrade       bool // choose something the client did not offer
 	group           uint16
 	life            uint32 // of an ESP association, told in a notification
@@ -349,6 +350,9 @@ func (x *testSession) phase1(p payloads) {
 		t, ok := x.choose(x.sa)
 		if !ok {
 			delete(x.s.sessions, x.ci)
+			if x.s.mute {
+				return
+			}
 			x.write(message{exchange: exchangeInfo}, []payload{{payloadNotify, notification{protocol: 1, kind: notifyNoProposal}.encode()}}, false)
 			return
 		}

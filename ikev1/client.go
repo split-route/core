@@ -80,8 +80,10 @@ type Client struct {
 	o      Options
 	ike    []proposal
 	esp    []proposal
-	groups []uint16 // of Aggressive Mode, which offers one at a time
+	groups []uint16 // of Aggressive Mode, which offers one at a time; a refused one is taken out
 	group  int
+	silent int  // how many offers of a group got no answer
+	everUp bool // the group is the right one then
 	certs  []*x509.Certificate
 	rsaKey *rsa.PrivateKey
 	roots  *x509.CertPool
@@ -238,6 +240,11 @@ func (c *Client) offered() []proposal {
 	return out
 }
 
+// hurried is whether an offer is given up on early, for the next group's turn: once for each group, and then with all the patience there is.
+func (c *Client) hurried() bool {
+	return c.aggressive() && !c.everUp && len(c.groups) > 1 && c.silent < len(c.groups)
+}
+
 func (c *Client) tick() time.Duration { return c.every }
 
 // Start connects, and keeps connected until Close.
@@ -315,11 +322,10 @@ var errRestart = errors.New("the network changed")
 func (c *Client) run(ctx context.Context) {
 	defer close(c.done)
 	wait := time.Second
-	everUp := false
 	for try := 0; ctx.Err() == nil; try++ {
 		s, err := c.connect(ctx, try)
 		if err == nil {
-			wait, everUp = time.Second, true
+			wait, c.everUp = time.Second, true
 			err = c.keep(ctx, s)
 		}
 		if ctx.Err() != nil {
@@ -330,10 +336,20 @@ func (c *Client) run(ctx context.Context) {
 		case errors.As(err, &end):
 			c.set(func(st *Status) { *st = Status{Terminal: end.error, LastError: end.error} })
 			return
-		case errors.Is(err, errNoProposal) && c.aggressive() && c.group+1 < len(c.groups):
-			c.group++ // the next group, at once
+		case errors.Is(err, errNoProposal) && c.aggressive() && len(c.groups) > 1:
+			c.groups = slices.Delete(c.groups, c.group, c.group+1)
+			c.group %= len(c.groups)
+			try-- // the next group, at once and at the same address
 			continue
-		case (errors.Is(err, errNoProposal) || errors.Is(err, errSilent)) && !everUp:
+		case errors.Is(err, errIgnored) && !c.everUp && len(c.groups) > 1:
+			// A server may drop an offer it doesn't take instead of refusing it.
+			c.group = (c.group + 1) % len(c.groups)
+			if c.silent++; c.silent%len(c.groups) != 0 {
+				c.set(func(st *Status) { *st = Status{LastError: err} })
+				try--
+				continue
+			}
+		case (errors.Is(err, errNoProposal) || errors.Is(err, errSilent)) && !c.everUp:
 			c.set(func(st *Status) { *st = Status{Terminal: err, LastError: err} })
 			return
 		}
